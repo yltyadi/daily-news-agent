@@ -91,13 +91,32 @@ async def run_daily_pipeline(hours_override: int | None = None, dry_run: bool = 
     total_routed = sum(len(v) for v in routed_items.values())
     logger.info("Распределено назначений по категориям: %d", total_routed)
 
+    # Загружаем заголовки уже опубликованных новостей за последние 2 дня, чтобы не повторять вчерашние репосты
+    today_iso = now_local.strftime("%Y-%m-%d")
+    recent_digests = load_recent_daily_digests(config, lookback_days=3)
+    recent_headlines: list[str] = []
+    for db in recent_digests:
+        db_date = db.generated_at.strftime("%Y-%m-%d")
+        if db_date == today_iso:
+            continue
+        for sec in db.sections:
+            for t in sec.report.topics:
+                recent_headlines.append(f"[{db_date}] {t.headline}")
+    # Оставляем последние 2 прошлых дня (макс 220 заголовков)
+    recent_headlines = recent_headlines[-220:]
+    if recent_headlines:
+        logger.info("Загружено %d заголовков за прошлые 2 дня для защиты от междневных повторов.", len(recent_headlines))
+
     # 3. Этап 2: Независимые отраслевые агенты (параллельно, каждый со своим skill-файлом)
     logger.info(
         "Этап 2/3: Запуск %d независимых отраслевых агентов (%s)...",
         num_cats,
         config.llm.model,
     )
-    completed_sections = await pipeline.run_all_category_agents(routed_items)
+    completed_sections = await pipeline.run_all_category_agents(
+        routed_items,
+        recent_headlines=recent_headlines,
+    )
     total_topics = sum(s.stories_count for s in completed_sections)
 
     # 4. Этап 3: Финальный мета-агент для поиска межкатегорийных связей

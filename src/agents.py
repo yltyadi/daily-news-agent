@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any, TypeVar
 
 from google import genai
@@ -20,6 +21,7 @@ from src.models import (
     MonthlyAgentResponse,
     RawItem,
     RouterBatchResponse,
+    SourceRef,
     SynthesizedTopic,
 )
 
@@ -215,10 +217,15 @@ class NewsAgentPipeline:
     async def run_all_category_agents(
         self,
         routed_items: dict[str, list[RawItem]],
+        recent_headlines: list[str] | None = None,
     ) -> list[CompletedCategorySection]:
         """Запускает независимого агента со своим skill-файлом параллельно для каждой категории."""
         tasks = [
-            self._run_single_category_agent(cat, routed_items.get(cat.slug, []))
+            self._run_single_category_agent(
+                cat,
+                routed_items.get(cat.slug, []),
+                recent_headlines=recent_headlines or [],
+            )
             for cat in self.config.categories
         ]
         results = await asyncio.gather(*tasks)
@@ -274,17 +281,62 @@ class NewsAgentPipeline:
         order_map = {sub: i for i, sub in enumerate(subsections)}
         return sorted(topics, key=lambda t: order_map.get(t.subsection, len(subsections)))
 
+    @staticmethod
+    def _match_tokens(text: str) -> set[str]:
+        body = text.split("[Полный текст вложенной статьи", 1)[0][:1000]
+        body = re.sub(r"https?://\S+", " ", body.lower())
+        return {w for w in re.findall(r"[a-zа-яёәғқңөұүһі0-9]{5,}", body) if not w.isdigit()}
+
+    def _find_matching_topic(
+        self,
+        item: RawItem,
+        topics: list[SynthesizedTopic],
+    ) -> SynthesizedTopic | None:
+        """Проверяет, покрыт ли уже приоритетный пост одним из написанных сюжетов (по ID, URL или тексту)."""
+        item_urls = {item.source_url} | {s.url for s in item.extra_sources}
+        item_tokens = self._match_tokens(item.text)
+
+        for topic in topics:
+            if item.item_id in topic.covered_story_ids:
+                return topic
+            topic_urls = {s.url for s in topic.sources if s.url}
+            if item_urls & topic_urls:
+                return topic
+            if len(item_tokens) >= 6:
+                topic_tokens = self._match_tokens(topic.headline + " " + " ".join(topic.summary_paragraphs))
+                if len(topic_tokens) >= 6:
+                    shared = len(item_tokens & topic_tokens)
+                    overlap = shared / min(len(item_tokens), len(topic_tokens))
+                    if shared >= 4 and overlap >= 0.35:
+                        return topic
+        return None
+
     async def _run_category_chunk(
         self,
         category: CategoryConfig,
         system_instruction: str,
         chunk_items: list[RawItem],
         chunk_label: str = "",
+        already_covered_headlines: list[str] | None = None,
     ) -> CategoryAgentResponse:
         items_payload = [self._build_item_payload_for_category(it) for it in chunk_items]
+
+        anti_dup_block = ""
+        if already_covered_headlines:
+            lines = "\n".join(f"- {h}" for h in already_covered_headlines)
+            anti_dup_block = (
+                "\nУЖЕ ОПУБЛИКОВАННЫЕ СЮЖЕТЫ (ЗА ПОСЛЕДНИЕ 2 ДНЯ И/ИЛИ В ТЕКУЩЕЙ СВОДКЕ) — НЕ ПОВТОРЯЙ:\n"
+                f"{lines}\n"
+                "Правила анти-дублей:\n"
+                "- Если входящий пост просто пересказывает/повторяет событие из списка выше БЕЗ существенных новых фактов — ПРОПУСТИ его.\n"
+                "- Если по этой теме появилось РЕАЛЬНОЕ НОВОЕ развитие (подписан документ, новые цифры, новое решение) — "
+                "опиши ТОЛЬКО новое развитие с пометкой «[Обновление]» в заголовке, не пересказывая старую новость заново.\n\n"
+            )
+
         user_prompt = (
             f"Категория: {category.title} (`{category.slug}`){chunk_label}\n"
             f"Количество входных материалов: {len(chunk_items)}\n"
+            f"{anti_dup_block}"
             "Составь максимально детальную и структурированную сводку:\n"
             + json.dumps(items_payload, ensure_ascii=False, separators=(",", ":"))
         )
@@ -299,6 +351,7 @@ class NewsAgentPipeline:
         self,
         category: CategoryConfig,
         items: list[RawItem],
+        recent_headlines: list[str] | None = None,
     ) -> CompletedCategorySection:
         if not items:
             empty_report = CategoryAgentResponse(
@@ -313,53 +366,82 @@ class NewsAgentPipeline:
                 report=empty_report,
             )
 
-        # Ставим приоритетные источники в начало списка, чтобы они всегда были в фокусе модели
+        recent = list(recent_headlines or [])
         ordered_items = sorted(items, key=lambda it: (not it.is_priority, it.published_at))
         system_instruction = self._build_category_system_instruction(category)
 
-        # Защита от «потери середины» в тяжёлых категориях:
-        # если материалов > 50 или суммарный объём > 130 000 символов, делим на 2 сбалансированных чанка
+        # Разбиваем на 2 чанка только при действительно большом объёме (>75 постов или >160K символов),
+        # и передаём заголовки Части 1 в Часть 2, чтобы между чанками не было дублей!
         total_chars = sum(min(len(it.text), 6000 if it.is_priority else 4200) for it in ordered_items)
-        if len(ordered_items) > 50 or total_chars > 130_000:
+        if len(ordered_items) > 75 or total_chars > 160_000:
             mid = len(ordered_items) // 2
             chunk1, chunk2 = ordered_items[:mid], ordered_items[mid:]
-            rep1, rep2 = await asyncio.gather(
-                self._run_category_chunk(category, system_instruction, chunk1, " (Часть 1/2)"),
-                self._run_category_chunk(category, system_instruction, chunk2, " (Часть 2/2)"),
+            rep1 = await self._run_category_chunk(
+                category,
+                system_instruction,
+                chunk1,
+                " (Часть 1/2)",
+                already_covered_headlines=recent,
+            )
+            chunk1_headlines = [f"[Сегодня, Часть 1] {t.headline}" for t in rep1.topics]
+            rep2 = await self._run_category_chunk(
+                category,
+                system_instruction,
+                chunk2,
+                " (Часть 2/2)",
+                already_covered_headlines=[*recent, *chunk1_headlines],
             )
             merged_overview = " ".join(
                 p.strip() for p in (rep1.category_overview, rep2.category_overview) if p and p.strip()
             )
-            merged_topics = [*rep1.topics, *rep2.topics]
-            merged_ideas: list[AutomationIdea] = [*rep1.automation_ideas, *rep2.automation_ideas]
             report = CategoryAgentResponse(
                 category_overview=merged_overview,
-                topics=merged_topics,
-                automation_ideas=merged_ideas,
+                topics=[*rep1.topics, *rep2.topics],
+                automation_ideas=[*rep1.automation_ideas, *rep2.automation_ideas],
             )
         else:
-            report = await self._run_category_chunk(category, system_instruction, ordered_items)
+            report = await self._run_category_chunk(
+                category,
+                system_instruction,
+                ordered_items,
+                already_covered_headlines=recent,
+            )
 
-        # Zero-Loss Проверка для ПРИОРИТЕТНЫХ источников (Акорда, Правительство, Минпромстрой, Нацбанк):
-        # если хоть один приоритетный item_id не попал в covered_story_ids — добираем его отдельным мини-вызовом!
+        # Zero-Loss Проверка для ПРИОРИТЕТНЫХ источников (без создания дублей!):
+        # сначала проверяем ID, URL и совпадение по тексту — если сюжет уже написан, просто доприкрепляем ссылку.
         priority_items = [it for it in ordered_items if it.is_priority]
         if priority_items:
-            covered_ids: set[str] = set()
-            for topic in report.topics:
-                covered_ids.update(topic.covered_story_ids)
+            missed_priority: list[RawItem] = []
+            for p_item in priority_items:
+                matched = self._find_matching_topic(p_item, report.topics)
+                if matched is not None:
+                    if p_item.item_id not in matched.covered_story_ids:
+                        matched.covered_story_ids.append(p_item.item_id)
+                    existing_urls = {s.url for s in matched.sources}
+                    if p_item.source_url not in existing_urls:
+                        matched.sources.insert(
+                            0,
+                            SourceRef(
+                                label=f"{p_item.source_name} ({p_item.source_title})",
+                                url=p_item.source_url,
+                            ),
+                        )
+                else:
+                    missed_priority.append(p_item)
 
-            missed_priority = [it for it in priority_items if it.item_id not in covered_ids]
             if missed_priority:
                 logger.info(
                     "Категория %s: добираем %d пропущенных приоритетных материалов...",
                     category.slug,
                     len(missed_priority),
                 )
+                already_written = [*recent, *(f"[Сегодня] {t.headline}" for t in report.topics)]
                 recovery_report = await self._run_category_chunk(
                     category,
                     system_instruction,
                     missed_priority,
-                    " (ДОБОР ПРИОРИТЕТНЫХ МАТЕРИАЛОВ — ОБЯЗАТЕЛЬНО ВКЛЮЧИТЬ ВСЕ)",
+                    " (ДОБОР ПРОПУЩЕННЫХ ПРИОРИТЕТНЫХ МАТЕРИАЛОВ — ТОЛЬКО ЕСЛИ ЕЩЁ НЕ ОСВЕЩЕНЫ ВЫШЕ)",
+                    already_covered_headlines=already_written,
                 )
                 report.topics = [*recovery_report.topics, *report.topics]
                 report.automation_ideas = [*report.automation_ideas, *recovery_report.automation_ideas]
