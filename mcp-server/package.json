@@ -1,0 +1,14 @@
+{
+  "name": "daily-news-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ultra-lightweight Cloudflare Worker Remote MCP server exposing daily news digests and bookmarks to Claude Web",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

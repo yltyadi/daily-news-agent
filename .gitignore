@@ -5,3 +5,5 @@ __pycache__/
 venv/
 output/
 .DS_Store
+mcp-server/node_modules/
+mcp-server/.wrangler/
