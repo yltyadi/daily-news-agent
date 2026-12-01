@@ -16,6 +16,7 @@
 3. Назовите Worker **`daily-news-mcp`** → **Deploy**.
 4. Нажмите **Edit code**, замените код содержимым файла `mcp-server/src/index.js` и нажмите **Deploy**.
 5. Ваш URL коннектора: **`https://daily-news-mcp.<ваш-субдомен>.workers.dev/mcp`**.
+   - **Бонус (веб-читалка для MacBook / ПК без VPN и без блокировок `telegra.ph`):** на этом же Worker автоматически доступны страницы `/brief` (последний дайджест одной страницей), `/brief/YYYY-MM-DD`, `/bookmarks` и `/ideas`. Если добавить URL Worker'а (`https://daily-news-mcp.<ваш-субдомен>.workers.dev`) в GitHub Secret **`WEB_READER_BASE_URL`**, бот будет присылать прямую браузерную ссылку прямо под Instant View.
 
 ---
 

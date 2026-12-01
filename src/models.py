@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
-from typing import Literal
+from typing import Iterable, Literal
 
 from pydantic import BaseModel, Field
 
@@ -97,7 +98,137 @@ class AutomationIdea(BaseModel):
     target_sector_or_process: str = Field(description="Где применить (завод, ЖКХ, энергетика, отрасль/рынок в РК и т.д.)")
     proposed_solution: str = Field(description="Что именно внедрить или локализовать (технология, продукт, офтейк-механизм и т.д.)")
     expected_impact: str = Field(description="Какой бизнес-эффект, экономию или рыночный потенциал это даст")
-    inspired_by_source: str = Field(description="На основе какого кейса/новости предложена идея")
+    inspired_by_source: str = Field(
+        description="Краткое понятное название кейса/новости-основы (без сырых технических ID вроде tg_...)"
+    )
+    sources: list[SourceRef] = Field(
+        default_factory=list,
+        description="Точные первоисточники (label и прямой http(s) url поста Telegram / письма / статьи), на основе которых предложена эта идея",
+    )
+
+
+def resolve_idea_sources(
+    inspired_by_source: str,
+    title: str,
+    existing_sources: Iterable[SourceRef] = (),
+    topics: Iterable[SynthesizedTopic] = (),
+    raw_items: Iterable[RawItem] = (),
+) -> list[SourceRef]:
+    """
+    Возвращает валидные кликабельные первоисточники для прикладной идеи.
+    Если LLM уже заполнила `sources` валидными http(s)-ссылками — очищает/дедуплицирует их.
+    Иначе детерминированно восстанавливает ссылки по:
+      1) явным URL в inspired_by_source,
+      2) ID постов (`tg_channel_12345`, `@channel_12345`, `channel_12345`, `@channel #12345`),
+      3) совпадению @канала и ключевых слов среди сюжетов/сырых постов того же дня.
+    """
+    found: list[SourceRef] = []
+    seen_urls: set[str] = set()
+
+    topics_list = list(topics)
+    raw_list = list(raw_items)
+
+    # Индекс url -> человекочитаемый label из сырых постов и сюжетов
+    url_to_label: dict[str, str] = {}
+    id_to_sources: dict[str, list[SourceRef]] = {}
+    for it in raw_list:
+        primary = SourceRef(label=it.source_name or it.source_title, url=it.source_url)
+        refs = [primary, *it.extra_sources]
+        id_to_sources[it.item_id.lower()] = refs
+        for r in refs:
+            if r.url and r.label:
+                url_to_label.setdefault(r.url, r.label)
+    for t in topics_list:
+        for s in t.sources:
+            if s.url and s.label:
+                url_to_label.setdefault(s.url, s.label)
+
+    def _add(label: str, url: str) -> None:
+        clean_url = (url or "").strip().rstrip(".,;)]")
+        if not clean_url.startswith(("http://", "https://")) or clean_url in seen_urls:
+            return
+        seen_urls.add(clean_url)
+        best_label = (label or "").strip() or url_to_label.get(clean_url) or clean_url
+        found.append(SourceRef(label=best_label, url=clean_url))
+
+    # 0. Уже заполненные LLM ссылки
+    for s in existing_sources:
+        _add(s.label, s.url)
+    if found:
+        return found
+
+    text = inspired_by_source or ""
+
+    # 1. Прямые http(s) URL внутри inspired_by_source
+    for url in re.findall(r"https?://[^\s\)\],;]+", text):
+        clean = url.rstrip(".,;)]")
+        _add(url_to_label.get(clean, clean), clean)
+
+    # 2. Сырые item_id (tg_channel_12345, email_123) или @channel_12345 / channel_12345
+    for m in re.finditer(r"\b(tg_[A-Za-z0-9_]+_\d+|email_\d+)\b", text, flags=re.IGNORECASE):
+        key = m.group(1).lower()
+        if key in id_to_sources:
+            for r in id_to_sources[key]:
+                _add(r.label, r.url)
+
+    for m in re.finditer(r"(?:tg_|@|\b)([A-Za-z][A-Za-z0-9_]{2,}?)_(\d{3,})\b", text):
+        ch, pid = m.group(1), m.group(2)
+        if ch.lower() in {"email", "http", "https"}:
+            continue
+        url = f"https://t.me/{ch}/{pid}"
+        _add(url_to_label.get(url, f"@{ch} (Пост #{pid})"), url)
+
+    # 3. Упоминания вида "@channel #12345" или "@channel (Название) (Пост #12345)"
+    for m in re.finditer(r"@([A-Za-z0-9_]{3,})(?:[^@]{0,55}?)#(\d{2,})\b", text):
+        ch, pid = m.group(1), m.group(2)
+        url = f"https://t.me/{ch}/{pid}"
+        _add(url_to_label.get(url, f"@{ch} (Пост #{pid})"), url)
+
+    if found:
+        return found
+
+    # 4. Фоллбек: сопоставление по упомянутым @каналам и пересечению слов с сюжетами того же дня
+    mentioned_channels = {m.lower() for m in re.findall(r"@([A-Za-z0-9_]{3,})", text)}
+    query_words = set(re.findall(r"[a-zа-яё0-9]{4,}", f"{text} {title}".lower()))
+
+    scored: list[tuple[int, int, list[SourceRef]]] = []
+    for t in topics_list:
+        if not t.sources:
+            continue
+        t_channels = {
+            m.lower()
+            for s in t.sources
+            for m in re.findall(r"t\.me/([A-Za-z0-9_]+)/", s.url or "")
+        }
+        t_words = set(
+            re.findall(
+                r"[a-zа-яё0-9]{4,}",
+                f"{t.headline} {' '.join(t.summary_paragraphs)}".lower(),
+            )
+        )
+        overlap = len(query_words & t_words)
+        ch_match = len(mentioned_channels & t_channels)
+        score = overlap + (ch_match * 6)
+        if score >= 2:
+            scored.append((score, ch_match, list(t.sources)))
+
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    for _score, _ch_match, t_sources in scored[:2]:
+        for s in t_sources:
+            if mentioned_channels:
+                u_ch = re.findall(r"t\.me/([A-Za-z0-9_]+)/", s.url or "")
+                if u_ch and u_ch[0].lower() in mentioned_channels:
+                    _add(s.label, s.url)
+            else:
+                _add(s.label, s.url)
+        if found and len(mentioned_channels) <= 1:
+            break
+
+    if not found and scored:
+        for s in scored[0][2][:2]:
+            _add(s.label, s.url)
+
+    return found
 
 
 class CategoryAgentResponse(BaseModel):

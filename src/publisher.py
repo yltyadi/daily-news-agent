@@ -23,7 +23,7 @@ from src.bookmarks import (
 )
 from src.config import AppConfig, ROOT_DIR
 from src.cost_tracker import UsageSummaryStats, format_usage_text_ru
-from src.models import CompletedCategorySection, DailyBrief, MonthlyBrief
+from src.models import CompletedCategorySection, DailyBrief, MonthlyBrief, SynthesizedTopic, resolve_idea_sources
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +110,7 @@ def _build_telegraph_nodes_for_section(
     date_compact: str = "",
     bot_username: str = "",
     config: AppConfig | None = None,
+    all_brief_topics: list[SynthesizedTopic] | None = None,
 ) -> list[dict[str, Any]]:
     nodes: list[dict[str, Any]] = []
     nodes.append({"tag": "h3", "children": [f"{sec.title} ({sec.stories_count})"]})
@@ -182,30 +183,54 @@ def _build_telegraph_nodes_for_section(
 
     if sec.report.automation_ideas:
         nodes.append({"tag": "h4", "children": [_ideas_heading_for_section(sec, config)]})
+        fallback_topics = all_brief_topics if all_brief_topics is not None else sec.report.topics
         for idea_idx, idea in enumerate(sec.report.automation_ideas, start=1):
+            idea_sources = resolve_idea_sources(
+                inspired_by_source=idea.inspired_by_source,
+                title=idea.title,
+                existing_sources=idea.sources,
+                topics=fallback_topics,
+            )
             idea_children: list[Any] = [
                 {"tag": "strong", "children": [f"• {idea_idx}. {idea.title} ({idea.target_sector_or_process}): "]},
-                f"{idea.proposed_solution} → Эффект: {idea.expected_impact} ",
-                {"tag": "em", "children": [f"[Основано на: {idea.inspired_by_source}]"]},
+                f"{idea.proposed_solution} → Эффект: {idea.expected_impact}",
             ]
+            if idea.inspired_by_source:
+                idea_children.extend([" ", {"tag": "em", "children": [f"[Основано на: {idea.inspired_by_source}]"]}])
+
+            nodes.append({"tag": "p", "children": idea_children})
+
+            idea_footer: list[Any] = []
+            if idea_sources:
+                idea_footer.append({"tag": "strong", "children": ["Источники: "]})
+                for s_idx, src in enumerate(idea_sources):
+                    if s_idx > 0:
+                        idea_footer.append(" | ")
+                    if src.url and src.url.startswith("http"):
+                        idea_footer.append(
+                            {"tag": "a", "attrs": {"href": src.url}, "children": [src.label or "Ссылка"]}
+                        )
+                    else:
+                        idea_footer.append(src.label or "Источник")
+
             if bot_username and date_compact:
                 save_idea_url = f"https://t.me/{bot_username}?start=saveidea_{date_compact}_{sec.slug}_{idea_idx}"
-                idea_children.extend(
-                    [
-                        "   •   ",
-                        {
-                            "tag": "strong",
-                            "children": [
-                                {
-                                    "tag": "a",
-                                    "attrs": {"href": save_idea_url},
-                                    "children": [f"💡 Сохранить идею #{idea_idx} в Базу Идей"],
-                                }
-                            ],
-                        },
-                    ]
+                if idea_footer:
+                    idea_footer.append("   •   ")
+                idea_footer.append(
+                    {
+                        "tag": "strong",
+                        "children": [
+                            {
+                                "tag": "a",
+                                "attrs": {"href": save_idea_url},
+                                "children": [f"💡 Сохранить идею #{idea_idx} в Базу Идей"],
+                            }
+                        ],
+                    }
                 )
-            nodes.append({"tag": "p", "children": idea_children})
+            if idea_footer:
+                nodes.append({"tag": "p", "children": idea_footer})
 
     nodes.append({"tag": "hr"})
     return nodes
@@ -273,6 +298,7 @@ def _build_telegraph_nodes(
         nodes.append({"tag": "blockquote", "children": [brief.cross_links.executive_summary]})
         nodes.append({"tag": "hr"})
 
+    all_brief_topics = [t for s in brief.sections for t in s.report.topics]
     for sec in brief.sections:
         nodes.extend(
             _build_telegraph_nodes_for_section(
@@ -280,6 +306,7 @@ def _build_telegraph_nodes(
                 date_compact=date_compact,
                 bot_username=bot_username,
                 config=config,
+                all_brief_topics=all_brief_topics,
             )
         )
 
@@ -380,15 +407,25 @@ def _build_monthly_telegraph_nodes(monthly: MonthlyBrief, stats: UsageSummarySta
     if rep.top_automation_and_business_ideas:
         nodes.append({"tag": "h3", "children": ["💡 Топ идей для автоматизации и бизнеса за месяц"]})
         for idea in rep.top_automation_and_business_ideas:
-            nodes.append(
-                {
-                    "tag": "p",
-                    "children": [
-                        {"tag": "strong", "children": [f"• {idea.title} ({idea.target_sector_or_process}): "]},
-                        f"{idea.proposed_solution} → Эффект: {idea.expected_impact}",
-                    ],
-                }
-            )
+            idea_children: list[Any] = [
+                {"tag": "strong", "children": [f"• {idea.title} ({idea.target_sector_or_process}): "]},
+                f"{idea.proposed_solution} → Эффект: {idea.expected_impact}",
+            ]
+            if idea.inspired_by_source:
+                idea_children.extend([" ", {"tag": "em", "children": [f"[Основано на: {idea.inspired_by_source}]"]}])
+            nodes.append({"tag": "p", "children": idea_children})
+            if idea.sources:
+                src_children: list[Any] = [{"tag": "strong", "children": ["Источники: "]}]
+                for s_idx, src in enumerate(idea.sources):
+                    if s_idx > 0:
+                        src_children.append(" | ")
+                    if src.url and src.url.startswith("http"):
+                        src_children.append(
+                            {"tag": "a", "attrs": {"href": src.url}, "children": [src.label or "Ссылка"]}
+                        )
+                    else:
+                        src_children.append(src.label or "Источник")
+                nodes.append({"tag": "p", "children": src_children})
         nodes.append({"tag": "hr"})
 
     if rep.watch_next_month:
@@ -711,19 +748,32 @@ async def send_telegram_bot_digest(
         "",
     ]
 
-    if brief.telegraph_url:
-        body_lines.append(
-            f"⚡ <b><a href=\"{html.escape(brief.telegraph_url, quote=True)}\">ОТКРЫТЬ ПОЛНЫЙ ОТЧЁТ (Instant View)</a></b>"
-        )
+    if brief.telegraph_url or config.web_reader_base_url:
         store = load_bookmarks_store()
-        if store.telegraph_url:
+        if brief.telegraph_url:
             body_lines.append(
+                f"⚡ <b><a href=\"{html.escape(brief.telegraph_url, quote=True)}\">ОТКРЫТЬ ПОЛНЫЙ ОТЧЁТ (Instant View)</a></b>"
+            )
+        if config.web_reader_base_url:
+            iso_day = brief.generated_at.strftime("%Y-%m-%d")
+            web_brief_url = f"{config.web_reader_base_url}/brief/{iso_day}"
+            body_lines.append(
+                f"🌐 <b><a href=\"{html.escape(web_brief_url, quote=True)}\">ОТКРЫТЬ В БРАУЗЕРЕ (Mac / ПК — без блокировок)</a></b>"
+            )
+        if store.telegraph_url:
+            bm_line = (
                 f"📌 <b><a href=\"{html.escape(store.telegraph_url, quote=True)}\">МОЯ БАЗА СОХРАНЁННЫХ НОВОСТЕЙ ({len(store.items)} шт.)</a></b>"
             )
+            if config.web_reader_base_url:
+                bm_line += f"  •  <a href=\"{html.escape(config.web_reader_base_url + '/bookmarks', quote=True)}\">🌐 Web</a>"
+            body_lines.append(bm_line)
         if store.ideas_telegraph_url:
-            body_lines.append(
+            ideas_line = (
                 f"💡 <b><a href=\"{html.escape(store.ideas_telegraph_url, quote=True)}\">МОЯ БАЗА ИДЕЙ (АВТОМАТИЗАЦИЯ И ЛОКАЛИЗАЦИЯ) ({len(store.idea_items)} шт.)</a></b>"
             )
+            if config.web_reader_base_url:
+                ideas_line += f"  •  <a href=\"{html.escape(config.web_reader_base_url + '/ideas', quote=True)}\">🌐 Web</a>"
+            body_lines.append(ideas_line)
         body_lines.append("")
 
     if brief.cross_links and brief.cross_links.executive_summary:
@@ -758,6 +808,9 @@ async def send_telegram_bot_digest(
     full_message = _assemble_safe_telegram_html(body_lines, footer_html, max_chars=4000)
 
     api_url = f"https://api.telegram.org/bot{config.tg_bot_token}/sendMessage"
+    preview_opts: dict[str, Any] = {"is_disabled": False}
+    if brief.telegraph_url:
+        preview_opts["url"] = brief.telegraph_url
     async with httpx.AsyncClient() as client:
         resp = await client.post(
             api_url,
@@ -765,7 +818,7 @@ async def send_telegram_bot_digest(
                 "chat_id": config.tg_chat_id,
                 "text": full_message,
                 "parse_mode": "HTML",
-                "disable_web_page_preview": False,
+                "link_preview_options": preview_opts,
             },
             timeout=20.0,
         )
@@ -823,6 +876,9 @@ async def send_monthly_telegram_bot_digest(
     full_message = _assemble_safe_telegram_html(body_lines, footer_html, max_chars=4000)
 
     api_url = f"https://api.telegram.org/bot{config.tg_bot_token}/sendMessage"
+    preview_opts: dict[str, Any] = {"is_disabled": False}
+    if monthly.telegraph_url:
+        preview_opts["url"] = monthly.telegraph_url
     async with httpx.AsyncClient() as client:
         resp = await client.post(
             api_url,
@@ -830,7 +886,7 @@ async def send_monthly_telegram_bot_digest(
                 "chat_id": config.tg_chat_id,
                 "text": full_message,
                 "parse_mode": "HTML",
-                "disable_web_page_preview": False,
+                "link_preview_options": preview_opts,
             },
             timeout=20.0,
         )
@@ -914,13 +970,23 @@ def render_html_email(brief: DailyBrief, stats: UsageSummaryStats, config: AppCo
 
         if sec.report.automation_ideas:
             parts.append(f"<h3>{html.escape(_ideas_heading_for_section(sec, config))}</h3>")
+            all_email_topics = [t for s in brief.sections for t in s.report.topics]
             for idea in sec.report.automation_ideas:
+                idea_sources = resolve_idea_sources(
+                    inspired_by_source=idea.inspired_by_source,
+                    title=idea.title,
+                    existing_sources=idea.sources,
+                    topics=all_email_topics,
+                )
+                src_labels = " | ".join(f"<b>{html.escape(s.label)}</b>" for s in idea_sources if s.label)
+                src_block = f"<br><span class='sources'>📌 Источники: {src_labels}</span>" if src_labels else ""
                 parts.append(
                     "<div class='idea'>"
                     f"<b>{html.escape(idea.title)}</b> ({html.escape(idea.target_sector_or_process)})<br>"
                     f"<b>Решение:</b> {html.escape(idea.proposed_solution)}<br>"
                     f"<b>Ожидаемый эффект:</b> {html.escape(idea.expected_impact)}<br>"
                     f"<span class='meta'>Основано на: {html.escape(idea.inspired_by_source)}</span>"
+                    f"{src_block}"
                     "</div>"
                 )
 
@@ -1024,8 +1090,10 @@ def send_monthly_email_digest(config: AppConfig, monthly: MonthlyBrief, stats: U
     date_str = monthly.generated_at.strftime("%m.%Y")
     msg = MIMEMultipart("alternative")
     msg["Subject"] = f"📊 Итоги и тренды месяца за {date_str} ({monthly.daily_digests_count} дайджестов)"
-    msg["From"] = config.gmail_user
+    msg["From"] = f"Daily News Digest <{config.gmail_user}>"
     msg["To"] = config.recipient_email
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain="gmail.com")
 
     md_text = render_monthly_markdown(monthly, stats)
     msg.attach(MIMEText(md_text, "plain", "utf-8"))
@@ -1097,11 +1165,25 @@ def render_markdown_brief(brief: DailyBrief, stats: UsageSummaryStats, config: A
 
         if sec.report.automation_ideas:
             lines.append(f"### {_ideas_heading_for_section(sec, config)}")
+            all_md_topics = [t for s in brief.sections for t in s.report.topics]
             for idea in sec.report.automation_ideas:
+                idea_sources = resolve_idea_sources(
+                    inspired_by_source=idea.inspired_by_source,
+                    title=idea.title,
+                    existing_sources=idea.sources,
+                    topics=all_md_topics,
+                )
+                src_md = ""
+                if idea_sources:
+                    src_links = [
+                        f"[{s.label}]({s.url})" if s.url.startswith("http") else s.label
+                        for s in idea_sources
+                    ]
+                    src_md = f" — Источники: {' | '.join(src_links)}"
                 lines.append(
                     f"- **{idea.title}** (*{idea.target_sector_or_process}*): "
                     f"{idea.proposed_solution} → **Эффект:** {idea.expected_impact} "
-                    f"*(Основано на: {idea.inspired_by_source})*"
+                    f"*(Основано на: {idea.inspired_by_source})*{src_md}"
                 )
             lines.append("")
 
@@ -1179,9 +1261,17 @@ def render_monthly_markdown(monthly: MonthlyBrief, stats: UsageSummaryStats) -> 
     if rep.top_automation_and_business_ideas:
         lines.append("## 💡 Топ идей для автоматизации и бизнеса за месяц")
         for idea in rep.top_automation_and_business_ideas:
+            src_md = ""
+            if idea.sources:
+                src_links = [
+                    f"[{s.label}]({s.url})" if s.url.startswith("http") else s.label
+                    for s in idea.sources
+                ]
+                src_md = f" — Источники: {' | '.join(src_links)}"
+            inspired = f" *(Основано на: {idea.inspired_by_source})*" if idea.inspired_by_source else ""
             lines.append(
                 f"- **{idea.title}** (*{idea.target_sector_or_process}*): "
-                f"{idea.proposed_solution} → **Эффект:** {idea.expected_impact}"
+                f"{idea.proposed_solution} → **Эффект:** {idea.expected_impact}{inspired}{src_md}"
             )
         lines.append("")
 

@@ -23,6 +23,7 @@ from src.models import (
     RouterBatchResponse,
     SourceRef,
     SynthesizedTopic,
+    resolve_idea_sources,
 )
 
 logger = logging.getLogger(__name__)
@@ -267,7 +268,9 @@ class NewsAgentPipeline:
             "4. ПРИОРИТЕТНЫЕ ИСТОЧНИКИ (`priority`): ни один пост с пометкой `ПРИОРИТЕТНЫЙ ИСТОЧНИК` "
             "(в первую очередь выступления, встречи и поручения Президента РК, Правительства и профильных министерств) "
             "НЕ МОЖЕТ БЫТЬ ПРОПУЩЕН — обязательно раскрой их подробно с цитатами, цифрами и именами.\n"
-            "5. Для каждого сюжета обязательно заполни `sources` точными `label` и `url` из входных данных."
+            "5. Для каждого сюжета (`topics`) И для каждой прикладной идеи (`automation_ideas`) обязательно заполни "
+            "`sources` точными `label` и `url` из входных данных! В поле `inspired_by_source` пиши понятное "
+            "человеку название новости/кейса (НЕ сырые технические ID вида `tg_...`)."
             f"{subsection_rule}"
         )
 
@@ -449,12 +452,30 @@ class NewsAgentPipeline:
         if category.subsections:
             report.topics = self._sort_topics_by_subsections(report.topics, category.subsections)
 
+        self._attach_sources_to_ideas(report.automation_ideas, raw_items=ordered_items, topics=report.topics)
+
         return CompletedCategorySection(
             slug=category.slug,
             title=category.title,
             stories_count=len(report.topics),
             report=report,
         )
+
+    @staticmethod
+    def _attach_sources_to_ideas(
+        ideas: list[AutomationIdea],
+        raw_items: list[RawItem],
+        topics: list[SynthesizedTopic],
+    ) -> None:
+        """Гарантирует наличие кликабельных ссылок `sources` у каждой прикладной идеи."""
+        for idea in ideas:
+            idea.sources = resolve_idea_sources(
+                inspired_by_source=idea.inspired_by_source,
+                title=idea.title,
+                existing_sources=idea.sources,
+                topics=topics,
+                raw_items=raw_items,
+            )
 
     # ==========================================================================
     # ШАГ 3: Финальный Агент Межкатегорийных Связей (Cross-Category Linker)
@@ -545,9 +566,21 @@ class NewsAgentPipeline:
             + json.dumps(monthly_payload, ensure_ascii=False, separators=(",", ":"))
         )
 
-        return await self._call_structured_llm(
+        monthly_response = await self._call_structured_llm(
             stage_name="monthly_strategic_summary",
             system_instruction=skill_instructions,
             user_prompt=user_prompt,
             schema=MonthlyAgentResponse,
         )
+        all_month_topics = [
+            t
+            for db in daily_briefs
+            for sec in db.sections
+            for t in sec.report.topics
+        ]
+        self._attach_sources_to_ideas(
+            monthly_response.top_automation_and_business_ideas,
+            raw_items=[],
+            topics=all_month_topics,
+        )
+        return monthly_response

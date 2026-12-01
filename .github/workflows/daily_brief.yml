@@ -47,6 +47,7 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TELEGRAPH_ACCESS_TOKEN: ${{ secrets.TELEGRAPH_ACCESS_TOKEN }}
+          WEB_READER_BASE_URL: ${{ secrets.WEB_READER_BASE_URL }}
         run: |
           python -m src.main --mode "${{ inputs.mode || 'daily' }}"
 

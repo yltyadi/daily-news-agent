@@ -16,7 +16,7 @@
 
 const SERVER_INFO = {
   name: "daily-news-digest-mcp",
-  version: "2.0.0",
+  version: "2.1.0",
 };
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2024-11-05"]);
@@ -286,6 +286,48 @@ function formatSourcesInline(sources) {
     .join(" | ");
 }
 
+function resolveIdeaSourcesJs(idea, allTopics = []) {
+  const out = [];
+  const seen = new Set();
+  const urlToLabel = new Map();
+  for (const t of allTopics || []) {
+    for (const s of t.sources || []) {
+      if (s && s.url && s.label && !urlToLabel.has(s.url)) {
+        urlToLabel.set(s.url, s.label);
+      }
+    }
+  }
+  const add = (label, url) => {
+    const clean = String(url || "").trim().replace(/[.,;)\]]+$/, "");
+    if (!/^https?:\/\//i.test(clean) || seen.has(clean)) return;
+    seen.add(clean);
+    out.push({ label: String(label || "").trim() || urlToLabel.get(clean) || clean, url: clean });
+  };
+
+  if (Array.isArray(idea && idea.sources)) {
+    for (const s of idea.sources) {
+      if (s) add(s.label, s.url);
+    }
+  }
+  if (out.length > 0) return out;
+
+  const text = String((idea && idea.inspired_by_source) || "");
+  for (const m of text.matchAll(/https?:\/\/[^\s)\],;]+/g)) {
+    add(urlToLabel.get(m[0]) || m[0], m[0]);
+  }
+  for (const m of text.matchAll(/(?:tg_|@|\b)([A-Za-z][A-Za-z0-9_]{2,}?)_(\d{3,})\b/g)) {
+    const ch = m[1];
+    if (["email", "http", "https"].includes(ch.toLowerCase())) continue;
+    const u = `https://t.me/${ch}/${m[2]}`;
+    add(urlToLabel.get(u) || `@${ch} (Пост #${m[2]})`, u);
+  }
+  for (const m of text.matchAll(/@([A-Za-z0-9_]{3,})(?:[^@]{0,55}?)#(\d{2,})\b/g)) {
+    const u = `https://t.me/${m[1]}/${m[2]}`;
+    add(urlToLabel.get(u) || `@${m[1]} (Пост #${m[2]})`, u);
+  }
+  return out;
+}
+
 function formatTopicFull(dateStr, sec, idx, topic) {
   const lines = [];
   const sub = topic.subsection ? ` [${topic.subsection}]` : "";
@@ -452,7 +494,7 @@ async function executeTool(name, args = {}, env) {
       );
     } else {
       footer.push(
-        `✅ Загружены все новые дайджесты по ${latestArchiveDate} включительно. После одобрения правок запиши дату \`${latestArchiveDate}\` в Журнал обновлений .docx как точку последнего анализа.`,
+        `✅ Загружены все новые дайджесты по ${latestArchiveDate} включительно. После одобрения правок запиши дату \`${latestArchiveDate}\` в Журнал обновлений документа стратегии как точку последнего анализа.`,
       );
     }
 
@@ -541,10 +583,12 @@ async function executeTool(name, args = {}, env) {
         });
         const ideas = (sec.report && sec.report.automation_ideas) || [];
         if (ideas.length > 0) {
+          const allTopics = (digest.sections || []).flatMap((s) => (s.report && s.report.topics) || []);
           catLines.push("### 💡 Идеи");
           ideas.forEach((idea, i) => {
+            const ideaSrc = formatSourcesInline(resolveIdeaSourcesJs(idea, allTopics));
             catLines.push(
-              `${i + 1}. **${idea.title}** (${idea.target_sector_or_process}): ${idea.proposed_solution} → Эффект: ${idea.expected_impact}`,
+              `${i + 1}. **${idea.title}** (${idea.target_sector_or_process}): ${idea.proposed_solution} → Эффект: ${idea.expected_impact}${ideaSrc ? `\n   Источники: ${ideaSrc}` : ""}`,
             );
           });
         }
@@ -602,6 +646,8 @@ async function executeTool(name, args = {}, env) {
         lines.push(`- **[${idea.digest_date}] ${idea.title}** (${idea.target_sector_or_process})`);
         if (idea.user_note) lines.push(`  💬 Заметка владельца: ${idea.user_note}`);
         lines.push(`  Решение: ${idea.proposed_solution} → Эффект: ${idea.expected_impact}`);
+        const ideaSrc = formatSourcesInline(resolveIdeaSourcesJs(idea, []));
+        if (ideaSrc) lines.push(`  Источники: ${ideaSrc}`);
       }
     }
 
@@ -696,12 +742,259 @@ async function handleRpcMessage(msg, env) {
   }
 }
 
+// ==============================================================================
+// Clean HTML Web Reader (/brief, /brief/YYYY-MM-DD, /bookmarks, /ideas)
+// Opens full single-page digest in any browser on Mac/PC without telegra.ph blocks
+// ==============================================================================
+
+function escHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function renderSourcesHtml(sources) {
+  if (!Array.isArray(sources) || sources.length === 0) return "";
+  const links = sources
+    .map((s) => {
+      const url = String((s && s.url) || "").trim();
+      const label = escHtml((s && s.label) || "Источник");
+      if (/^https?:\/\//i.test(url)) {
+        return `<a href="${escHtml(url)}" target="_blank" rel="noopener">${label}</a>`;
+      }
+      return label;
+    })
+    .filter(Boolean);
+  return links.length ? `<div class="sources"><strong>Источники:</strong> ${links.join(" &middot; ")}</div>` : "";
+}
+
+function renderWebShell(title, navHtml, bodyHtml) {
+  return `<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escHtml(title)}</title>
+<style>
+  :root { --bg:#f7f8fa; --card:#fff; --fg:#18181b; --muted:#52525b; --border:#e4e4e7; --accent:#2563eb; --quote-bg:#eff6ff; --idea-bg:#ecfdf5; --idea-bar:#10b981; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1115; --card:#171a21; --fg:#eceff4; --muted:#a1a1aa; --border:#272a34; --accent:#60a5fa; --quote-bg:#172236; --idea-bg:#0f2620; --idea-bar:#34d399; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.62 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width:900px; margin:0 auto; padding:20px 16px 64px; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .topbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; margin-bottom:18px; padding:12px 16px; background:var(--card); border:1px solid var(--border); border-radius:12px; font-size:14px; }
+  .topbar nav { display:flex; flex-wrap:wrap; gap:14px; font-weight:600; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:22px 24px; margin-bottom:18px; }
+  h1 { font-size:24px; margin:0 0 8px; line-height:1.3; }
+  h2 { font-size:20px; margin:0 0 12px; padding-bottom:8px; border-bottom:1px solid var(--border); }
+  h3 { font-size:17px; margin:20px 0 8px; }
+  h4 { font-size:16px; margin:18px 0 6px; }
+  .meta { color:var(--muted); font-size:14px; }
+  .quote { background:var(--quote-bg); border-left:4px solid var(--accent); padding:12px 16px; border-radius:8px; margin:12px 0; }
+  .idea { background:var(--idea-bg); border-left:4px solid var(--idea-bar); padding:12px 16px; border-radius:8px; margin:12px 0; }
+  .toc { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .toc a { background:var(--bg); border:1px solid var(--border); border-radius:999px; padding:4px 12px; font-size:13px; color:var(--fg); }
+  .toc a:hover { border-color:var(--accent); color:var(--accent); text-decoration:none; }
+  .sources { font-size:13.5px; color:var(--muted); margin-top:8px; }
+  .save-btn { display:inline-block; margin-top:6px; font-size:13px; font-weight:600; }
+  .topic { padding:14px 0; border-bottom:1px solid var(--border); }
+  .topic:last-of-type { border-bottom:none; }
+  .sub { display:inline-block; background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:3px 10px; font-weight:600; font-size:14px; margin-top:14px; }
+  ul { padding-left:20px; margin:8px 0; }
+  select { background:var(--bg); color:var(--fg); border:1px solid var(--border); border-radius:8px; padding:5px 10px; font-size:14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">${navHtml}</div>
+  ${bodyHtml}
+</div>
+</body>
+</html>`;
+}
+
+async function handleWebReader(request, env, url) {
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  if (path === "/brief" || /^\/brief\/\d{4}-\d{2}-\d{2}$/.test(path)) {
+    const allDates = await listDigestDatesAsc(env);
+    if (allDates.length === 0) {
+      return new Response("Дайджесты пока не найдены.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
+    const targetDate = path === "/brief" ? allDates[allDates.length - 1] : path.slice("/brief/".length);
+    let digest;
+    try {
+      digest = await fetchDigest(env, targetDate);
+    } catch {
+      return new Response(`Дайджест за ${targetDate} не найден.`, { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
+    let botUsername = "";
+    try {
+      const bm = await fetchBookmarks(env);
+      botUsername = bm.bot_username || "";
+    } catch {
+      botUsername = "";
+    }
+    const dateCompact = targetDate.replace(/-/g, "");
+    const allTopics = (digest.sections || []).flatMap((s) => (s.report && s.report.topics) || []);
+    const dateOptions = [...allDates]
+      .reverse()
+      .map((d) => `<option value="/brief/${d}"${d === targetDate ? " selected" : ""}>${d}</option>`)
+      .join("");
+    const navHtml = `<nav><a href="/brief">📰 Дайджест</a><a href="/bookmarks">📌 База Новостей</a><a href="/ideas">💡 База Идей</a></nav>
+      <div><label class="meta">Дата: </label><select onchange="if(this.value)location.href=this.value">${dateOptions}</select></div>`;
+
+    const tocLinks = (digest.sections || [])
+      .map((s) => `<a href="#sec_${escHtml(s.slug)}">${escHtml(s.title)} (${s.stories_count || 0})</a>`)
+      .join("");
+
+    const parts = [
+      `<div class="card">
+        <h1>📰 Ежедневная аналитическая сводка — ${escHtml(targetDate)}</h1>
+        <div class="meta">Постов TG: <b>${digest.total_raw_telegram_posts || 0}</b> &middot; Писем Gmail: <b>${digest.total_raw_emails || 0}</b> &middot; Сюжетов: <b>${digest.total_extracted_stories || 0}</b></div>
+        ${digest.cross_links && digest.cross_links.executive_summary ? `<div class="quote"><strong>🧭 Главная картина дня:</strong><br>${escHtml(digest.cross_links.executive_summary)}</div>` : ""}
+        <div class="toc">${tocLinks}${digest.cross_links && digest.cross_links.connections && digest.cross_links.connections.length ? `<a href="#sec_cross">🔗 Связи дня</a>` : ""}</div>
+      </div>`,
+    ];
+
+    for (const sec of digest.sections || []) {
+      const secParts = [`<div class="card" id="sec_${escHtml(sec.slug)}"><h2>${escHtml(sec.title)} (${sec.stories_count || 0})</h2>`];
+      if (sec.report && sec.report.category_overview) {
+        secParts.push(`<div class="quote">${escHtml(sec.report.category_overview)}</div>`);
+      }
+      let curSub = "";
+      const topics = (sec.report && sec.report.topics) || [];
+      topics.forEach((t, idx) => {
+        if (t.subsection && t.subsection !== curSub) {
+          curSub = t.subsection;
+          secParts.push(`<div class="sub">▪ ${escHtml(curSub)}</div>`);
+        }
+        const saveLink = botUsername
+          ? `<div class="save-btn"><a href="https://t.me/${escHtml(botUsername)}?start=save_${dateCompact}_${escHtml(sec.slug)}_${idx + 1}" target="_blank" rel="noopener">📌 Сохранить #${idx + 1} в Базу Заметок</a></div>`
+          : "";
+        secParts.push(`<div class="topic">
+          <h4>${idx + 1}. ${escHtml(t.headline)}</h4>
+          ${(t.summary_paragraphs || []).map((p) => `<p>${escHtml(p)}</p>`).join("")}
+          ${t.key_figures_and_facts && t.key_figures_and_facts.length ? `<strong>Ключевые цифры и факты:</strong><ul>${t.key_figures_and_facts.map((f) => `<li>${escHtml(f)}</li>`).join("")}</ul>` : ""}
+          ${t.implications_or_context ? `<p><strong>Значение / Вывод:</strong> ${escHtml(t.implications_or_context)}</p>` : ""}
+          ${renderSourcesHtml(t.sources)}
+          ${saveLink}
+        </div>`);
+      });
+
+      const ideas = (sec.report && sec.report.automation_ideas) || [];
+      if (ideas.length > 0) {
+        const heading = sec.slug === "lokalizatsiya" ? "💡 Идеи и тенденции локализации в РК" : "💡 Прикладные идеи для автоматизации";
+        secParts.push(`<h3>${heading}</h3>`);
+        ideas.forEach((idea, idx) => {
+          const ideaSources = resolveIdeaSourcesJs(idea, allTopics);
+          const saveIdeaLink = botUsername
+            ? `<div class="save-btn"><a href="https://t.me/${escHtml(botUsername)}?start=saveidea_${dateCompact}_${escHtml(sec.slug)}_${idx + 1}" target="_blank" rel="noopener">💡 Сохранить идею #${idx + 1} в Базу Идей</a></div>`
+            : "";
+          secParts.push(`<div class="idea">
+            <strong>${idx + 1}. ${escHtml(idea.title)}</strong> <span class="meta">(${escHtml(idea.target_sector_or_process)})</span><br>
+            <strong>Решение:</strong> ${escHtml(idea.proposed_solution)}<br>
+            <strong>Эффект:</strong> ${escHtml(idea.expected_impact)}
+            ${idea.inspired_by_source ? `<div class="meta">Основано на: ${escHtml(idea.inspired_by_source)}</div>` : ""}
+            ${renderSourcesHtml(ideaSources)}
+            ${saveIdeaLink}
+          </div>`);
+        });
+      }
+      secParts.push(`</div>`);
+      parts.push(secParts.join(""));
+    }
+
+    if (digest.cross_links && Array.isArray(digest.cross_links.connections) && digest.cross_links.connections.length > 0) {
+      const cParts = [`<div class="card" id="sec_cross"><h2>🔗 Межкатегорийные связи и стратегические выводы</h2>`];
+      for (const c of digest.cross_links.connections) {
+        const cats = (c.involved_categories || []).join(" × ");
+        cParts.push(`<div class="topic">
+          <h4>${escHtml(c.title)} <span class="meta">[${escHtml(cats)}]</span></h4>
+          <p>${escHtml(c.analysis)}</p>
+          ${c.actionable_takeaway ? `<p><strong>Практический вывод:</strong> ${escHtml(c.actionable_takeaway)}</p>` : ""}
+          ${renderSourcesHtml(c.sources)}
+        </div>`);
+      }
+      if (digest.cross_links.key_risks_and_signals && digest.cross_links.key_risks_and_signals.length) {
+        cParts.push(`<h3>⚠️ Ключевые сигналы и риски дня</h3><ul>${digest.cross_links.key_risks_and_signals.map((r) => `<li>${escHtml(r)}</li>`).join("")}</ul>`);
+      }
+      cParts.push(`</div>`);
+      parts.push(cParts.join(""));
+    }
+
+    return new Response(renderWebShell(`Сводка за ${targetDate}`, navHtml, parts.join("")), {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=120" },
+    });
+  }
+
+  if (path === "/bookmarks" || path === "/ideas") {
+    const store = await fetchBookmarks(env);
+    const navHtml = `<nav><a href="/brief">📰 Дайджест</a><a href="/bookmarks">📌 База Новостей (${(store.items || []).length})</a><a href="/ideas">💡 База Идей (${(store.idea_items || []).length})</a></nav>`;
+    if (path === "/bookmarks") {
+      const items = [...(store.items || [])].reverse();
+      const body = [
+        `<div class="card"><h1>📌 Моя база сохранённых новостей (${items.length})</h1></div>`,
+        ...items.map((b, i) => `<div class="card">
+          <h4>${i + 1}. [${escHtml(b.category_title)}] ${escHtml(b.headline)}</h4>
+          <div class="meta">Дата дайджеста: ${escHtml(b.digest_date)} &middot; Сюжет #${b.topic_index}</div>
+          ${b.user_note ? `<div class="quote"><strong>💬 Моя заметка:</strong> ${escHtml(b.user_note)}</div>` : ""}
+          ${(b.summary_paragraphs || []).map((p) => `<p>${escHtml(p)}</p>`).join("")}
+          ${b.key_figures_and_facts && b.key_figures_and_facts.length ? `<ul>${b.key_figures_and_facts.map((f) => `<li>${escHtml(f)}</li>`).join("")}</ul>` : ""}
+          ${b.implications_or_context ? `<p><strong>Вывод:</strong> ${escHtml(b.implications_or_context)}</p>` : ""}
+          ${renderSourcesHtml(b.sources)}
+        </div>`),
+      ].join("");
+      return new Response(renderWebShell("База сохранённых новостей", navHtml, body), {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60" },
+      });
+    }
+
+    const ideas = [...(store.idea_items || [])].reverse();
+    const body = [
+      `<div class="card"><h1>💡 Моя база идей: автоматизация и локализация (${ideas.length})</h1></div>`,
+      ...ideas.map((idea, i) => {
+        const srcs = resolveIdeaSourcesJs(idea, []);
+        return `<div class="card">
+          <h4>${i + 1}. ${escHtml(idea.title)}</h4>
+          <div class="meta">${escHtml(idea.digest_date)} &middot; ${escHtml(idea.category_title || idea.category_slug)} &middot; Идея #${idea.idea_index}</div>
+          ${idea.user_note ? `<div class="quote"><strong>💬 Моя заметка:</strong> ${escHtml(idea.user_note)}</div>` : ""}
+          <p><strong>Сектор / Процесс:</strong> ${escHtml(idea.target_sector_or_process)}</p>
+          <p><strong>Решение:</strong> ${escHtml(idea.proposed_solution)}</p>
+          <p><strong>Эффект:</strong> ${escHtml(idea.expected_impact)}</p>
+          ${idea.inspired_by_source ? `<p class="meta">Основано на: ${escHtml(idea.inspired_by_source)}</p>` : ""}
+          ${renderSourcesHtml(srcs)}
+        </div>`;
+      }),
+    ].join("");
+    return new Response(renderWebShell("База идей", navHtml, body), {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=60" },
+    });
+  }
+
+  return null;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    // Clean single-page HTML reader for Mac/PC browsers (bypasses ISP telegra.ph blocks)
+    if (request.method === "GET") {
+      const webResp = await handleWebReader(request, env, url);
+      if (webResp) return webResp;
     }
 
     // Friendly health check on GET /
@@ -713,6 +1006,11 @@ export default {
             status: "ok",
             server: SERVER_INFO,
             mcp_endpoint: `${url.origin}/mcp`,
+            web_reader: {
+              latest_brief: `${url.origin}/brief`,
+              bookmarks: `${url.origin}/bookmarks`,
+              ideas: `${url.origin}/ideas`,
+            },
             source_repo: `${cfg.owner}/${cfg.repo}@${cfg.branch}`,
             tools: TOOLS.map((t) => t.name),
           },

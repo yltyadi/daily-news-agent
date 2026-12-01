@@ -95,11 +95,17 @@ class GeneralConfig(BaseModel):
     daily_digests_dir: str = "data/daily_digests"
 
 
-def _clean_env_secret(key: str, placeholders: tuple[str, ...] = ()) -> str:
+def _clean_env_secret(
+    key: str,
+    placeholders: tuple[str, ...] = (),
+    exact_placeholders: tuple[str, ...] = (),
+) -> str:
     val = os.getenv(key, "").strip()
     if not val:
         return ""
     low = val.lower()
+    if low in exact_placeholders:
+        return ""
     for ph in placeholders:
         if ph in low:
             return ""
@@ -138,9 +144,16 @@ class AppConfig(BaseModel):
         default_factory=lambda: _clean_env_secret("TG_BOT_TOKEN", ("your_bot_token", "1234567890:"))
     )
     tg_chat_id: str = Field(
-        default_factory=lambda: _clean_env_secret("TG_CHAT_ID", ("123456789", "your_chat_id"))
+        default_factory=lambda: _clean_env_secret(
+            "TG_CHAT_ID",
+            placeholders=("your_chat_id",),
+            exact_placeholders=("123456789",),
+        )
     )
     telegraph_access_token: str = Field(default_factory=lambda: os.getenv("TELEGRAPH_ACCESS_TOKEN", "").strip())
+    web_reader_base_url: str = Field(
+        default_factory=lambda: os.getenv("WEB_READER_BASE_URL", "").strip().rstrip("/")
+    )
 
     def get_category(self, slug: str) -> CategoryConfig | None:
         for cat in self.categories:

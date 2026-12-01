@@ -9,14 +9,13 @@ import re
 import subprocess
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field
 
 from src.config import AppConfig, ROOT_DIR
-from src.models import DailyBrief, SourceRef
+from src.models import DailyBrief, SourceRef, resolve_idea_sources
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +41,7 @@ class SavedBookmark(BaseModel):
 
 
 class SavedIdeaBookmark(BaseModel):
-    """Отдельная сохранённая идея для автоматизации в отдельной Базе Идей."""
+    """Отдельная сохранённая идея (автоматизация / локализация) в отдельной Базе Идей."""
 
     idea_id: str  # Например: "20261029_avtomatizatsiya_1"
     saved_at: str
@@ -55,6 +54,7 @@ class SavedIdeaBookmark(BaseModel):
     proposed_solution: str
     expected_impact: str
     inspired_by_source: str
+    sources: list[SourceRef] = Field(default_factory=list)
     user_note: str = ""
 
 
@@ -104,25 +104,31 @@ def _save_bookmarks_markdown(store: BookmarksStore) -> None:
         "# 📌 Моя база сохранённых новостей и заметок",
         "",
         f"- **Всего сохранено сюжетов:** {len(store.items)}",
-        f"- **Всего сохранено идей автоматизации:** {len(store.idea_items)}",
+        f"- **Всего сохранено идей (автоматизация и локализация):** {len(store.idea_items)}",
     ]
     if store.telegraph_url:
         lines.append(f"- **База Новостей (Telegraph Instant View):** {store.telegraph_url}")
     if store.ideas_telegraph_url:
-        lines.append(f"- **База Идей Автоматизации (Telegraph Instant View):** {store.ideas_telegraph_url}")
+        lines.append(f"- **База Идей (Telegraph Instant View):** {store.ideas_telegraph_url}")
     lines.append("")
 
     if store.idea_items:
-        lines.append("# 💡 Сохранённые идеи для автоматизации")
+        lines.append("# 💡 Сохранённые идеи (автоматизация и локализация)")
         lines.append("")
         for idx, idea in enumerate(reversed(store.idea_items), start=1):
             lines.append(f"## {idx}. {idea.title} ({idea.target_sector_or_process})")
-            lines.append(f"*Дата дайджеста: {idea.digest_date} | Идея #{idea.idea_index}*")
+            lines.append(f"*Дата дайджеста: {idea.digest_date} | {idea.category_title} | Идея #{idea.idea_index}*")
             if idea.user_note:
                 lines.append(f"> 💬 **Моя заметка:** {idea.user_note}")
             lines.append(f"- **Решение:** {idea.proposed_solution}")
             lines.append(f"- **Ожидаемый эффект:** {idea.expected_impact}")
             lines.append(f"- **Основано на:** {idea.inspired_by_source}")
+            if idea.sources:
+                src_links = [
+                    f"[{s.label}]({s.url})" if s.url.startswith("http") else s.label
+                    for s in idea.sources
+                ]
+                lines.append(f"- **Первоисточники:** {' | '.join(src_links)}")
             lines.append("")
         lines.append("---")
         lines.append("")
@@ -257,6 +263,13 @@ def _find_idea_in_saved_digests(
                     idea = sec.report.automation_ideas[idea_idx - 1]
                     b_date = brief.generated_at.strftime("%Y-%m-%d")
                     b_compact = brief.generated_at.strftime("%Y%m%d")
+                    all_brief_topics = [t for s in brief.sections for t in s.report.topics]
+                    resolved_sources = resolve_idea_sources(
+                        inspired_by_source=idea.inspired_by_source,
+                        title=idea.title,
+                        existing_sources=idea.sources,
+                        topics=all_brief_topics,
+                    )
                     return SavedIdeaBookmark(
                         idea_id=f"{b_compact}_{category_slug}_{idea_idx}",
                         saved_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
@@ -269,9 +282,43 @@ def _find_idea_in_saved_digests(
                         proposed_solution=idea.proposed_solution,
                         expected_impact=idea.expected_impact,
                         inspired_by_source=idea.inspired_by_source,
+                        sources=resolved_sources,
                         user_note="",
                     )
     return None
+
+
+def backfill_saved_idea_sources(config: AppConfig, store: BookmarksStore) -> int:
+    """Дозаполняет кликабельные первоисточники (`sources`) у ранее сохранённых идей из архива дайджестов."""
+    digests_dir = ROOT_DIR / config.general.daily_digests_dir
+    topics_cache: dict[str, list[Any]] = {}
+    updated = 0
+
+    for idea in store.idea_items:
+        if idea.sources and any(s.url.startswith("http") for s in idea.sources):
+            continue
+        if idea.digest_date not in topics_cache:
+            digest_path = digests_dir / f"digest_{idea.digest_date}.json"
+            if digest_path.exists():
+                try:
+                    brief = DailyBrief.model_validate_json(digest_path.read_text(encoding="utf-8"))
+                    topics_cache[idea.digest_date] = [t for s in brief.sections for t in s.report.topics]
+                except Exception:
+                    topics_cache[idea.digest_date] = []
+            else:
+                topics_cache[idea.digest_date] = []
+
+        resolved = resolve_idea_sources(
+            inspired_by_source=idea.inspired_by_source,
+            title=idea.title,
+            existing_sources=idea.sources,
+            topics=topics_cache[idea.digest_date],
+        )
+        if resolved:
+            idea.sources = resolved
+            updated += 1
+
+    return updated
 
 
 def _build_bookmarks_telegraph_nodes(store: BookmarksStore) -> list[dict[str, Any]]:
@@ -370,14 +417,14 @@ def _build_bookmarks_telegraph_nodes(store: BookmarksStore) -> list[dict[str, An
 
 
 def _build_ideas_telegraph_nodes(store: BookmarksStore) -> list[dict[str, Any]]:
-    """Формирует узлы отдельной страницы Telegraph для «💡 Моя база идей для автоматизации»."""
+    """Формирует узлы отдельной страницы Telegraph для «💡 Моя база идей (автоматизация и локализация)»."""
     nodes: list[dict[str, Any]] = []
     now_str = datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
     nodes.append(
         {
             "tag": "p",
             "children": [
-                {"tag": "strong", "children": ["Всего сохранено идей автоматизации: "]},
+                {"tag": "strong", "children": ["Всего сохранено идей (автоматизация и локализация): "]},
                 f"{len(store.idea_items)} | ",
                 {"tag": "em", "children": [f"Обновлено: {now_str}"]},
             ],
@@ -399,7 +446,7 @@ def _build_ideas_telegraph_nodes(store: BookmarksStore) -> list[dict[str, Any]]:
             {
                 "tag": "p",
                 "children": [
-                    "База идей пока пуста. Нажмите «💡 Сохранить идею» под любой идеей в разделе «Автоматизация» ежедневного дайджеста!"
+                    "База идей пока пуста. Нажмите «💡 Сохранить идею» под любой идеей в разделах «Автоматизация» или «Локализация» ежедневного дайджеста!"
                 ],
             }
         )
@@ -409,7 +456,7 @@ def _build_ideas_telegraph_nodes(store: BookmarksStore) -> list[dict[str, Any]]:
         nodes.append(
             {
                 "tag": "h4",
-                "children": [f"{idx}. {idea.title} ({idea.digest_date}, Идея #{idea.idea_index})"],
+                "children": [f"{idx}. {idea.title} ({idea.digest_date}, {idea.category_title}, Идея #{idea.idea_index})"],
             }
         )
         if idea.user_note:
@@ -457,6 +504,16 @@ def _build_ideas_telegraph_nodes(store: BookmarksStore) -> list[dict[str, Any]]:
                 ],
             }
         )
+        if idea.sources:
+            src_children: list[Any] = [{"tag": "strong", "children": ["Первоисточники: "]}]
+            for s_idx, src in enumerate(idea.sources):
+                if s_idx > 0:
+                    src_children.append(" | ")
+                if src.url and src.url.startswith("http"):
+                    src_children.append({"tag": "a", "attrs": {"href": src.url}, "children": [src.label or "Ссылка"]})
+                else:
+                    src_children.append(src.label or "Источник")
+            nodes.append({"tag": "p", "children": src_children})
         nodes.append({"tag": "hr"})
 
     return nodes
@@ -583,18 +640,27 @@ async def publish_or_update_ideas_telegraph(config: AppConfig, store: BookmarksS
     return store.ideas_telegraph_url
 
 
-async def _send_bot_reply(config: AppConfig, chat_id: str | int, html_text: str) -> None:
+async def _send_bot_reply(
+    config: AppConfig,
+    chat_id: str | int,
+    html_text: str,
+    link_preview_url: str = "",
+) -> None:
     if not config.tg_bot_token:
         return
+    payload: dict[str, Any] = {
+        "chat_id": chat_id,
+        "text": html_text,
+        "parse_mode": "HTML",
+    }
+    if link_preview_url:
+        payload["link_preview_options"] = {"is_disabled": False, "url": link_preview_url}
+    else:
+        payload["link_preview_options"] = {"is_disabled": False}
     async with httpx.AsyncClient() as client:
         await client.post(
             f"https://api.telegram.org/bot{config.tg_bot_token}/sendMessage",
-            json={
-                "chat_id": chat_id,
-                "text": html_text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": False,
-            },
+            json=payload,
             timeout=15.0,
         )
 
@@ -603,7 +669,7 @@ async def sync_telegram_bookmarks_once(config: AppConfig) -> int:
     """
     Проверяет очередь сообщений бота (getUpdates) на нажатия кнопок:
       - «📌 Сохранить сюжет» (/start save_YYYYMMDD_slug_idx) -> База Заметок
-      - «💡 Сохранить идею» (/start saveidea_YYYYMMDD_slug_idx) -> База Идей Автоматизации
+      - «💡 Сохранить идею» (/start saveidea_YYYYMMDD_slug_idx) -> База Идей (автоматизация и локализация)
       - и текстовые заметки пользователя.
     """
     if not config.tg_bot_token:
@@ -611,6 +677,12 @@ async def sync_telegram_bookmarks_once(config: AppConfig) -> int:
 
     store = load_bookmarks_store()
     await get_or_fetch_bot_username(config, store)
+
+    backfilled = backfill_saved_idea_sources(config, store)
+    if backfilled > 0:
+        logger.info("Дозаполнены кликабельные первоисточники для %d сохранённых идей.", backfilled)
+        save_bookmarks_store(store)
+        await publish_or_update_ideas_telegraph(config, store)
 
     params: dict[str, Any] = {"timeout": 1}
     if store.last_update_id > 0:
@@ -679,15 +751,26 @@ async def sync_telegram_bookmarks_once(config: AppConfig) -> int:
                 changed = True
                 processed_count += 1
                 ideas_url = await publish_or_update_ideas_telegraph(config, store)
+                src_line = ""
+                if found_idea.sources:
+                    links = [
+                        f"<a href=\"{html.escape(s.url, quote=True)}\">{html.escape(s.label or 'Источник')}</a>"
+                        for s in found_idea.sources[:3]
+                        if s.url.startswith("http")
+                    ]
+                    if links:
+                        src_line = f"🔗 Источники: {' | '.join(links)}\n\n"
                 await _send_bot_reply(
                     config,
                     chat_id,
                     (
-                        f"✅ <b>Идея сохранена в Базу Идей Автоматизации (#{len(store.idea_items)})!</b>\n"
+                        f"✅ <b>Идея сохранена в Базу Идей (#{len(store.idea_items)})!</b>\n"
                         f"💡 <b>{html.escape(found_idea.title)}</b> ({html.escape(found_idea.target_sector_or_process)})\n\n"
+                        f"{src_line}"
                         f"💬 <i>Хотите добавить свою заметку к этой идее? Просто напишите её следующим сообщением сюда в чат!</i>\n\n"
                         f"⚡ <b><a href=\"{html.escape(ideas_url, quote=True)}\">ОТКРЫТЬ БАЗУ ИДЕЙ ({len(store.idea_items)} шт. — Instant View)</a></b>"
                     ),
+                    link_preview_url=ideas_url,
                 )
             else:
                 await _send_bot_reply(
