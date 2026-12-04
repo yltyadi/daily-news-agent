@@ -2541,6 +2541,80 @@
           "cost_usd": 0.042451
         }
       }
+    },
+    {
+      "run_id": "run_20261204_140549",
+      "timestamp_utc": "2026-12-04T14:05:49.780754+00:00",
+      "model": "gemini-3.1-flash-lite + gemini-3.8-flash",
+      "calls_count": 25,
+      "input_tokens": 562464,
+      "output_tokens": 95269,
+      "thinking_tokens": 0,
+      "cached_tokens": 0,
+      "total_tokens": 657733,
+      "cost_usd": 0.651494,
+      "stage_breakdown": {
+        "1_router_classifier": {
+          "calls": 12,
+          "tokens": 179428,
+          "cost_usd": 0.071927
+        },
+        "2_category_voda": {
+          "calls": 1,
+          "tokens": 17082,
+          "cost_usd": 0.0209
+        },
+        "2_category_avtomatizatsiya": {
+          "calls": 1,
+          "tokens": 15105,
+          "cost_usd": 0.022861
+        },
+        "2_category_lokalizatsiya": {
+          "calls": 1,
+          "tokens": 23677,
+          "cost_usd": 0.030811
+        },
+        "2_category_energetika": {
+          "calls": 1,
+          "tokens": 35110,
+          "cost_usd": 0.047966
+        },
+        "2_category_nalogi": {
+          "calls": 1,
+          "tokens": 12345,
+          "cost_usd": 0.014356
+        },
+        "2_category_finansy": {
+          "calls": 2,
+          "tokens": 81174,
+          "cost_usd": 0.093296
+        },
+        "2_category_it": {
+          "calls": 1,
+          "tokens": 38823,
+          "cost_usd": 0.049019
+        },
+        "2_category_politika": {
+          "calls": 2,
+          "tokens": 136716,
+          "cost_usd": 0.162462
+        },
+        "2_category_yuridicheskie": {
+          "calls": 1,
+          "tokens": 40576,
+          "cost_usd": 0.048465
+        },
+        "2_category_svyaz_transport": {
+          "calls": 1,
+          "tokens": 27937,
+          "cost_usd": 0.043687
+        },
+        "3_cross_links_meta": {
+          "calls": 1,
+          "tokens": 49760,
+          "cost_usd": 0.045744
+        }
+      }
     }
   ]
 }
