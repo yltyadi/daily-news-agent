@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import html
-import io
 import json
 import logging
 from datetime import datetime, timezone
@@ -433,7 +432,7 @@ async def run_strategy_pipeline(dry_run: bool = False) -> int:
             schema=StrategyPrefilterResponse,
         )
         selected_stories = _extract_selected_full_stories(daily_briefs, prefilter_res)
-        logger.info("Отобрано %d полных сюжетов для глубокого разбора в Gemini 4 Carbon.", len(selected_stories))
+        logger.info("Отобрано %d полных сюжетов для глубокого разбора в %s.", len(selected_stories), config.strategy.model)
 
     # Шаг 3/4: Глубокий стратегический синтез (gemini-4-carbon, thinking_level="high")
     logger.info(
@@ -465,7 +464,6 @@ async def run_strategy_pipeline(dry_run: bool = False) -> int:
     )
 
     contents: list[Any] = []
-    uploaded_file_name: str | None = None
     if original_doc:
         if original_doc.text:
             contents.append(
@@ -473,42 +471,27 @@ async def run_strategy_pipeline(dry_run: bool = False) -> int:
                 f"{original_doc.text}"
             )
         elif original_doc.raw_bytes and original_doc.mime_type:
+            logger.info(
+                "Передача PDF/скана оригинала (%.1f МБ) напрямую inline в %s...",
+                len(original_doc.raw_bytes) / (1024 * 1024),
+                config.strategy.model,
+            )
             contents.append("Ниже приложен оригинал рукописной стратегии владельца («ЗОЛОТОЙ СТАНДАРТ» — READ-ONLY):")
-            if len(original_doc.raw_bytes) > 2_000_000:
-                logger.info(
-                    "Загрузка крупного PDF/скана (%.1f МБ) через Gemini Files API (будет удалён сразу после анализа)...",
-                    len(original_doc.raw_bytes) / (1024 * 1024),
-                )
-                uploaded = await client.aio.files.upload(
-                    file=io.BytesIO(original_doc.raw_bytes),
-                    config={"mime_type": original_doc.mime_type},
-                )
-                uploaded_file_name = uploaded.name
-                contents.append(uploaded)
-            else:
-                contents.append(types.Part.from_bytes(data=original_doc.raw_bytes, mime_type=original_doc.mime_type))
+            contents.append(types.Part.from_bytes(data=original_doc.raw_bytes, mime_type=original_doc.mime_type))
     contents.append(context_text)
 
-    try:
-        strategy_result = await _call_gemini_structured(
-            client=client,
-            cost_tracker=cost_tracker,
-            stage_name=f"strategy_{config.strategy.model}",
-            model_name=config.strategy.model,
-            thinking_level=config.strategy.thinking_level,
-            temperature=config.strategy.temperature,
-            pricing=config.strategy.pricing_per_1m_tokens,
-            system_instruction=config.strategy.load_skill_text(),
-            contents=contents,
-            schema=StrategyCarbonResponse,
-        )
-    finally:
-        if uploaded_file_name:
-            try:
-                await client.aio.files.delete(name=uploaded_file_name)
-                logger.info("Временный файл %s удалён из Gemini Files API.", uploaded_file_name)
-            except Exception as exc:
-                logger.warning("Не удалось удалить временный файл %s: %s", uploaded_file_name, exc)
+    strategy_result = await _call_gemini_structured(
+        client=client,
+        cost_tracker=cost_tracker,
+        stage_name=f"strategy_{config.strategy.model}",
+        model_name=config.strategy.model,
+        thinking_level=config.strategy.thinking_level,
+        temperature=config.strategy.temperature,
+        pricing=config.strategy.pricing_per_1m_tokens,
+        system_instruction=config.strategy.load_skill_text(),
+        contents=contents,
+        schema=StrategyCarbonResponse,
+    )
 
     usage_stats = cost_tracker.finalize_and_save()
     logger.info("\n%s", format_usage_text_ru(usage_stats))
