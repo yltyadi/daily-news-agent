@@ -657,12 +657,20 @@ async def _send_bot_reply(
         payload["link_preview_options"] = {"is_disabled": False, "url": link_preview_url}
     else:
         payload["link_preview_options"] = {"is_disabled": False}
-    async with httpx.AsyncClient() as client:
-        await client.post(
-            f"https://api.telegram.org/bot{config.tg_bot_token}/sendMessage",
-            json=payload,
-            timeout=15.0,
-        )
+    for attempt in range(1, 4):
+        try:
+            async with httpx.AsyncClient() as client:
+                await client.post(
+                    f"https://api.telegram.org/bot{config.tg_bot_token}/sendMessage",
+                    json=payload,
+                    timeout=15.0,
+                )
+            return
+        except Exception as exc:
+            if attempt < 3:
+                await asyncio.sleep(2 ** attempt)
+            else:
+                logger.warning("Не удалось отправить ответ бота по закладке (%s: %s)", type(exc).__name__, exc)
 
 
 async def sync_telegram_bookmarks_once(config: AppConfig) -> int:

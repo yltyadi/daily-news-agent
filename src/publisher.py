@@ -725,6 +725,39 @@ def _assemble_safe_telegram_html(body_lines: list[str], footer_html: str, max_ch
     return result
 
 
+async def _post_telegram_message_with_retry(
+    api_url: str,
+    payload: dict[str, Any],
+    max_attempts: int = 4,
+) -> dict[str, Any] | None:
+    """Отправляет запрос в Telegram Bot API с автоматическими ретраями при сетевых/TLS сбоях."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.post(api_url, json=payload, timeout=25.0)
+                return resp.json()
+        except Exception as exc:
+            if attempt < max_attempts:
+                wait_sec = 2 ** attempt
+                logger.warning(
+                    "Сетевой сбой Telegram API (попытка %d/%d: %s: %s) — повтор через %d сек...",
+                    attempt,
+                    max_attempts,
+                    type(exc).__name__,
+                    exc,
+                    wait_sec,
+                )
+                await asyncio.sleep(wait_sec)
+            else:
+                logger.warning(
+                    "Не удалось отправить сообщение в Telegram-бота после %d попыток (%s: %s)",
+                    max_attempts,
+                    type(exc).__name__,
+                    exc,
+                )
+    return None
+
+
 async def send_telegram_bot_digest(
     config: AppConfig,
     brief: DailyBrief,
@@ -811,19 +844,18 @@ async def send_telegram_bot_digest(
     preview_opts: dict[str, Any] = {"is_disabled": False}
     if brief.telegraph_url:
         preview_opts["url"] = brief.telegraph_url
-    async with httpx.AsyncClient() as client:
-        resp = await client.post(
-            api_url,
-            json={
-                "chat_id": config.tg_chat_id,
-                "text": full_message,
-                "parse_mode": "HTML",
-                "link_preview_options": preview_opts,
-            },
-            timeout=20.0,
-        )
-        data = resp.json()
-        if not data.get("ok"):
+
+    data = await _post_telegram_message_with_retry(
+        api_url,
+        {
+            "chat_id": config.tg_chat_id,
+            "text": full_message,
+            "parse_mode": "HTML",
+            "link_preview_options": preview_opts,
+        },
+    )
+    if not data or not data.get("ok"):
+        if data:
             desc = str(data.get("description") or "")
             if "chat not found" in desc.lower():
                 logger.warning(
@@ -834,7 +866,7 @@ async def send_telegram_bot_digest(
                 )
             else:
                 logger.warning("Ошибка отправки сообщения в Telegram-бота: %s", data)
-            return False
+        return False
 
     logger.info("Сводка успешно отправлена в Telegram-бота (chat_id=%s)", config.tg_chat_id)
     return True
@@ -879,18 +911,17 @@ async def send_monthly_telegram_bot_digest(
     preview_opts: dict[str, Any] = {"is_disabled": False}
     if monthly.telegraph_url:
         preview_opts["url"] = monthly.telegraph_url
-    async with httpx.AsyncClient() as client:
-        resp = await client.post(
-            api_url,
-            json={
-                "chat_id": config.tg_chat_id,
-                "text": full_message,
-                "parse_mode": "HTML",
-                "link_preview_options": preview_opts,
-            },
-            timeout=20.0,
-        )
-        return bool(resp.json().get("ok"))
+
+    data = await _post_telegram_message_with_retry(
+        api_url,
+        {
+            "chat_id": config.tg_chat_id,
+            "text": full_message,
+            "parse_mode": "HTML",
+            "link_preview_options": preview_opts,
+        },
+    )
+    return bool(data and data.get("ok"))
 
 
 # ==============================================================================

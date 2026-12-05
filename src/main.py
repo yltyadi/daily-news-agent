@@ -137,18 +137,19 @@ async def run_daily_pipeline(hours_override: int | None = None, dry_run: bool = 
         cross_links=cross_links,
     )
 
-    # 6. Публикация в Telegraph + отправка в Telegram-бота и на Email
+    # 6. Сначала сохраняем дайджест на диск, чтобы ни один сбой доставки не привёл к потере отчёта
+    save_daily_digest_json(config, brief)
+
+    # 7. Публикация в Telegraph + отправка в Telegram-бота и на Email
     if not dry_run:
         telegraph_url = await publish_to_telegraph(config, brief, usage_stats)
         if telegraph_url:
             brief.telegraph_url = telegraph_url
             logger.info("Опубликована статья Telegraph Instant View: %s", telegraph_url)
+            save_daily_digest_json(config, brief)
 
         await send_telegram_bot_digest(config, brief, usage_stats)
         send_email_digest(config, brief, usage_stats)
-
-    # 7. Сохраняем структурированный JSON-дайджест дня (+ автоочистка архивов старше 45 дней)
-    save_daily_digest_json(config, brief)
 
     if config.general.save_local_markdown or dry_run:
         save_markdown_file(brief, usage_stats, config=config)
