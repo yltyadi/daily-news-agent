@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Режим запуска: daily (за 24ч), monthly (итоги месяца), strategy (обновление стратегии в Google Docs через Gemini 4 Carbon High) или bookmarks"
+        description: "Режим запуска: daily (за 24ч), monthly (итоги месяца), strategy (обновление стратегии в Google Docs) или bookmarks"
         required: false
         default: "daily"
         type: choice

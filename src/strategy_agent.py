@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import io
 import json
 import logging
 from datetime import datetime, timezone
@@ -16,7 +17,7 @@ from google.genai import types
 from pydantic import BaseModel
 
 from src.bookmarks import load_bookmarks_store
-from src.config import AppConfig, PricingConfig, ROOT_DIR
+from src.config import AppConfig, PricingConfig, ROOT_DIR, load_config
 from src.cost_tracker import CostTracker, UsageSummaryStats, format_usage_text_ru
 from src.gdrive import (
     GDriveDocument,
@@ -209,7 +210,7 @@ async def _send_private_strategy_telegram(
     mode_tag = " [DRY-RUN — Google Doc НЕ изменён]" if dry_run else ""
 
     lines: list[str] = [
-        f"🎯 <b>Обновление Стратегии Компании (Gemini 4 Carbon High)</b>{mode_tag}",
+        f"🎯 <b>Обновление Стратегии Компании ({html.escape(config.strategy.model)} / {html.escape(config.strategy.thinking_level)})</b>{mode_tag}",
         f"Период дайджестов: <b>{html.escape(period_lbl)}</b>",
         f"📄 <b><a href=\"{html.escape(living_doc.web_url, quote=True)}\">Открыть живую Стратегию в Google Docs</a></b>",
         "",
@@ -276,7 +277,7 @@ def _send_private_strategy_email(
         "<div class='card'>",
         f"<h1>🎯 Обновление Глобальной Стратегии ({html.escape(latest_date)})</h1>",
         f"<p class='meta'>Документ: <b>{html.escape(living_doc.title)}</b> | Период дайджестов: <b>{html.escape(period_lbl)}</b></p>",
-        f"<div class='overview'><b>🧭 Резюме Gemini 4 Carbon (High):</b><br>{html.escape(result.executive_summary)}</div>",
+        f"<div class='overview'><b>🧭 Резюме ({html.escape(config.strategy.model)} / {html.escape(config.strategy.thinking_level)}):</b><br>{html.escape(result.executive_summary)}</div>",
         "</div>",
     ]
 
@@ -464,6 +465,7 @@ async def run_strategy_pipeline(dry_run: bool = False) -> int:
     )
 
     contents: list[Any] = []
+    uploaded_file_name: str | None = None
     if original_doc:
         if original_doc.text:
             contents.append(
@@ -471,23 +473,42 @@ async def run_strategy_pipeline(dry_run: bool = False) -> int:
                 f"{original_doc.text}"
             )
         elif original_doc.raw_bytes and original_doc.mime_type:
-            # Мультимодальная передача PDF / скана рукописных заметок напрямую в Gemini 4 Carbon!
             contents.append("Ниже приложен оригинал рукописной стратегии владельца («ЗОЛОТОЙ СТАНДАРТ» — READ-ONLY):")
-            contents.append(types.Part.from_bytes(data=original_doc.raw_bytes, mime_type=original_doc.mime_type))
+            if len(original_doc.raw_bytes) > 2_000_000:
+                logger.info(
+                    "Загрузка крупного PDF/скана (%.1f МБ) через Gemini Files API (будет удалён сразу после анализа)...",
+                    len(original_doc.raw_bytes) / (1024 * 1024),
+                )
+                uploaded = await client.aio.files.upload(
+                    file=io.BytesIO(original_doc.raw_bytes),
+                    config={"mime_type": original_doc.mime_type},
+                )
+                uploaded_file_name = uploaded.name
+                contents.append(uploaded)
+            else:
+                contents.append(types.Part.from_bytes(data=original_doc.raw_bytes, mime_type=original_doc.mime_type))
     contents.append(context_text)
 
-    strategy_result = await _call_gemini_structured(
-        client=client,
-        cost_tracker=cost_tracker,
-        stage_name="strategy_carbon_high",
-        model_name=config.strategy.model,
-        thinking_level=config.strategy.thinking_level,
-        temperature=config.strategy.temperature,
-        pricing=config.strategy.pricing_per_1m_tokens,
-        system_instruction=config.strategy.load_skill_text(),
-        contents=contents,
-        schema=StrategyCarbonResponse,
-    )
+    try:
+        strategy_result = await _call_gemini_structured(
+            client=client,
+            cost_tracker=cost_tracker,
+            stage_name=f"strategy_{config.strategy.model}",
+            model_name=config.strategy.model,
+            thinking_level=config.strategy.thinking_level,
+            temperature=config.strategy.temperature,
+            pricing=config.strategy.pricing_per_1m_tokens,
+            system_instruction=config.strategy.load_skill_text(),
+            contents=contents,
+            schema=StrategyCarbonResponse,
+        )
+    finally:
+        if uploaded_file_name:
+            try:
+                await client.aio.files.delete(name=uploaded_file_name)
+                logger.info("Временный файл %s удалён из Gemini Files API.", uploaded_file_name)
+            except Exception as exc:
+                logger.warning("Не удалось удалить временный файл %s: %s", uploaded_file_name, exc)
 
     usage_stats = cost_tracker.finalize_and_save()
     logger.info("\n%s", format_usage_text_ru(usage_stats))

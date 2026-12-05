@@ -271,7 +271,7 @@ def main() -> None:
         "--mode",
         choices=["daily", "monthly", "strategy", "bookmarks"],
         default="daily",
-        help="Режим работы: 'daily' (за 24ч), 'monthly' (итоги месяца), 'strategy' (обновление стратегии в Google Docs через Gemini 4 Carbon High) или 'bookmarks'",
+        help="Режим работы: 'daily' (за 24ч), 'monthly' (итоги месяца), 'strategy' (обновление стратегии в Google Docs) или 'bookmarks'",
     )
     parser.add_argument(
         "--hours",

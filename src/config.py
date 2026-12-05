@@ -116,11 +116,11 @@ def _clean_env_secret(
 class StrategyConfig(BaseModel):
     prefilter_model: str = "gemini-3.8-flash"
     prefilter_thinking_level: str = "low"
-    model: str = "gemini-4-carbon"
+    model: str = "gemini-4-neon"
     thinking_level: str = "high"
     temperature: float = 0.2
     pricing_per_1m_tokens: PricingConfig = Field(
-        default_factory=lambda: PricingConfig(input_usd=4.0, output_usd=20.0, cached_input_usd=0.2)
+        default_factory=lambda: PricingConfig(input_usd=3.0, output_usd=15.0, cached_input_usd=0.15)
     )
     skill_file: str = "skills/101_company_strategy.md"
 

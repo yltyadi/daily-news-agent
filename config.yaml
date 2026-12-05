@@ -196,11 +196,11 @@ usage_history_file: "data/usage_history.json"
 strategy:
   prefilter_model: "gemini-3.8-flash"
   prefilter_thinking_level: "low"
-  model: "gemini-4-carbon"
+  model: "gemini-4-neon"
   thinking_level: "high"
   temperature: 0.2
   pricing_per_1m_tokens:
-    input_usd: 4.0
-    output_usd: 20.0
-    cached_input_usd: 0.2
+    input_usd: 3.0
+    output_usd: 15.0
+    cached_input_usd: 0.15
   skill_file: "skills/101_company_strategy.md"
