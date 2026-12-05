@@ -17,6 +17,7 @@ general:
   language: "ru"
   save_local_markdown: true
   daily_digests_dir: "data/daily_digests"
+  monthly_digests_dir: "data/monthly_digests"
 
 # Настройки моделей (Option A: баланс максимального качества и сниженной цены)
 # - router_model (gemini-3.1-flash-lite): быстрая маршрутизация по 10 категориям (RU + KZ)

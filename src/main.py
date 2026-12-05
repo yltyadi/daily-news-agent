@@ -19,6 +19,7 @@ from src.publisher import (
     publish_to_telegraph,
     save_daily_digest_json,
     save_markdown_file,
+    save_monthly_digest_json,
     save_monthly_markdown_file,
     send_email_digest,
     send_monthly_email_digest,
@@ -210,11 +211,14 @@ async def run_monthly_pipeline(days_override: int | None = None, dry_run: bool =
         report=monthly_report,
     )
 
+    save_monthly_digest_json(config, monthly_brief)
+
     if not dry_run:
         telegraph_url = await publish_monthly_to_telegraph(config, monthly_brief, usage_stats)
         if telegraph_url:
             monthly_brief.telegraph_url = telegraph_url
             logger.info("Опубликован ежемесячный доклад Telegraph Instant View: %s", telegraph_url)
+            save_monthly_digest_json(config, monthly_brief)
 
         await send_monthly_telegram_bot_digest(config, monthly_brief, usage_stats)
         send_monthly_email_digest(config, monthly_brief, usage_stats)

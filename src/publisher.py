@@ -66,6 +66,20 @@ def save_daily_digest_json(config: AppConfig, brief: DailyBrief) -> Path:
     return path
 
 
+def save_monthly_digest_json(config: AppConfig, monthly: MonthlyBrief) -> Path:
+    """Сохраняет структурированный ежемесячный доклад в data/monthly_digests/monthly_YYYY-MM.json."""
+    monthly_dir = ROOT_DIR / config.general.monthly_digests_dir
+    monthly_dir.mkdir(parents=True, exist_ok=True)
+    filename = monthly.generated_at.strftime("monthly_%Y-%m.json")
+    path = monthly_dir / filename
+    path.write_text(
+        json.dumps(monthly.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    logger.info("Ежемесячный доклад сохранён в архив: %s", path)
+    return path
+
+
 def load_recent_daily_digests(config: AppConfig, lookback_days: int | None = None) -> list[DailyBrief]:
     """Загружает все ежедневные дайджесты за последний месяц из data/daily_digests/."""
     days = lookback_days or config.general.monthly_lookback_days
@@ -889,10 +903,17 @@ async def send_monthly_telegram_bot_digest(
         "",
     ]
 
-    if monthly.telegraph_url:
-        body_lines.append(
-            f"⚡ <b><a href=\"{html.escape(monthly.telegraph_url, quote=True)}\">ОТКРЫТЬ ПОЛНЫЙ МЕСЯЧНЫЙ ДОКЛАД (Instant View)</a></b>"
-        )
+    if monthly.telegraph_url or config.web_reader_base_url:
+        if monthly.telegraph_url:
+            body_lines.append(
+                f"⚡ <b><a href=\"{html.escape(monthly.telegraph_url, quote=True)}\">ОТКРЫТЬ ПОЛНЫЙ МЕСЯЧНЫЙ ДОКЛАД (Instant View)</a></b>"
+            )
+        if config.web_reader_base_url:
+            ym = monthly.generated_at.strftime("%Y-%m")
+            web_monthly_url = f"{config.web_reader_base_url}/monthly/{ym}"
+            body_lines.append(
+                f"🌐 <b><a href=\"{html.escape(web_monthly_url, quote=True)}\">ОТКРЫТЬ В БРАУЗЕРЕ (Mac / ПК — без блокировок)</a></b>"
+            )
         body_lines.append("")
 
     body_lines.append("🧭 <b>Главные макротренды месяца:</b>")

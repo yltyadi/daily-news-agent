@@ -93,6 +93,7 @@ class GeneralConfig(BaseModel):
     language: str = "ru"
     save_local_markdown: bool = True
     daily_digests_dir: str = "data/daily_digests"
+    monthly_digests_dir: str = "data/monthly_digests"
 
 
 def _clean_env_secret(

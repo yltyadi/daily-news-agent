@@ -125,6 +125,21 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "get_monthly_report",
+    description:
+      "Возвращает готовый ежемесячный стратегический доклад (макротренды, динамика по всем 10 категориям, сквозные сдвиги, топ-идеи и прогноз на следующий месяц). Удобно для ежемесячной ревизии стратегии в 1 вызов.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        month: {
+          type: "string",
+          description: "Месяц в формате YYYY-MM (если не указан — возвращается самый свежий сохранённый месячный доклад).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 // ==============================================================================
@@ -185,6 +200,30 @@ async function fetchBookmarks(env) {
   const { owner, repo, branch } = getRepoConfig(env);
   const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/data/saved_bookmarks.json`;
   return fetchJson(rawUrl, env, 60);
+}
+
+async function listMonthlyReportsAsc(env) {
+  const { owner, repo, branch } = getRepoConfig(env);
+  const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/data/monthly_digests?ref=${branch}`;
+  try {
+    const files = await fetchJson(apiUrl, env, 180);
+    if (!Array.isArray(files)) return [];
+    const months = [];
+    for (const f of files) {
+      const m = /^monthly_(\d{4}-\d{2})\.json$/.exec(f.name || "");
+      if (m) months.push(m[1]);
+    }
+    months.sort();
+    return months;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchMonthlyReport(env, ym) {
+  const { owner, repo, branch } = getRepoConfig(env);
+  const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/data/monthly_digests/monthly_${ym}.json`;
+  return fetchJson(rawUrl, env, 300);
 }
 
 // ==============================================================================
@@ -658,6 +697,58 @@ async function executeTool(name, args = {}, env) {
     return lines.join("\n");
   }
 
+  if (name === "get_monthly_report") {
+    const months = await listMonthlyReportsAsc(env);
+    if (months.length === 0) {
+      return "В репозитории пока нет сохранённых ежемесячных докладов (data/monthly_digests/).";
+    }
+    const reqMonth = typeof args.month === "string" ? args.month.trim() : "";
+    const targetYm = /^\d{4}-\d{2}$/.test(reqMonth) ? reqMonth : months[months.length - 1];
+    let monthly;
+    try {
+      monthly = await fetchMonthlyReport(env, targetYm);
+    } catch {
+      return `Ежемесячный доклад за ${targetYm} не найден. Доступные: ${months.join(", ")}`;
+    }
+    const rep = monthly.report || {};
+    const lines = [
+      `# 📊 Ежемесячный стратегический доклад (${rep.month_label || targetYm})`,
+      `Доступные месяцы: ${months.join(", ")} | Дайджестов: ${monthly.daily_digests_count || 0} | Сюжетов: ${monthly.total_stories_in_month || 0}`,
+      "",
+      "## 🧭 Главные макротренды месяца",
+      rep.executive_macro_overview || "",
+    ];
+    for (const tr of rep.category_trends || []) {
+      lines.push(`\n## ${tr.category_title || tr.category_slug}`);
+      if (tr.main_trend_summary) lines.push(tr.main_trend_summary);
+      if (tr.key_milestones_and_events && tr.key_milestones_and_events.length) {
+        lines.push("Ключевые события:\n" + tr.key_milestones_and_events.map((e) => `- ${e}`).join("\n"));
+      }
+      if (tr.notable_numbers && tr.notable_numbers.length) {
+        lines.push("Главные цифры:\n" + tr.notable_numbers.map((n) => `- ${n}`).join("\n"));
+      }
+      const srcLine = formatSourcesInline(tr.sources);
+      if (srcLine) lines.push(`Источники: ${srcLine}`);
+    }
+    if (rep.cross_category_structural_shifts && rep.cross_category_structural_shifts.length) {
+      lines.push("\n## 🔗 Сквозные межкатегорийные сдвиги месяца");
+      for (const c of rep.cross_category_structural_shifts) {
+        lines.push(`- **${c.title}** [${(c.involved_categories || []).join(" × ")}]: ${c.analysis}${c.actionable_takeaway ? ` → Вывод: ${c.actionable_takeaway}` : ""}`);
+      }
+    }
+    if (rep.top_automation_and_business_ideas && rep.top_automation_and_business_ideas.length) {
+      lines.push("\n## 💡 Топ идей автоматизации и локализации");
+      for (const idea of rep.top_automation_and_business_ideas) {
+        lines.push(`- **${idea.title}** (${idea.target_sector_or_process}): ${idea.proposed_solution} → Эффект: ${idea.expected_impact}`);
+      }
+    }
+    if (rep.watch_next_month && rep.watch_next_month.length) {
+      lines.push("\n## 🔭 За чем следить в следующем месяце");
+      for (const w of rep.watch_next_month) lines.push(`- ${w}`);
+    }
+    return lines.join("\n");
+  }
+
   throw new Error(`Unknown tool: ${name}`);
 }
 
@@ -846,7 +937,7 @@ async function handleWebReader(request, env, url) {
       .reverse()
       .map((d) => `<option value="/brief/${d}"${d === targetDate ? " selected" : ""}>${d}</option>`)
       .join("");
-    const navHtml = `<nav><a href="/brief">📰 Дайджест</a><a href="/bookmarks">📌 База Новостей</a><a href="/ideas">💡 База Идей</a></nav>
+    const navHtml = `<nav><a href="/brief">📰 Дайджест</a><a href="/monthly">📊 Месяц</a><a href="/bookmarks">📌 База Новостей</a><a href="/ideas">💡 База Идей</a></nav>
       <div><label class="meta">Дата: </label><select onchange="if(this.value)location.href=this.value">${dateOptions}</select></div>`;
 
     const tocLinks = (digest.sections || [])
@@ -934,9 +1025,65 @@ async function handleWebReader(request, env, url) {
     });
   }
 
+  if (path === "/monthly" || /^\/monthly\/\d{4}-\d{2}$/.test(path)) {
+    const months = await listMonthlyReportsAsc(env);
+    if (months.length === 0) {
+      return new Response("Ежемесячные доклады пока не сохранены в data/monthly_digests/.", {
+        status: 404,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+    const targetYm = path === "/monthly" ? months[months.length - 1] : path.slice("/monthly/".length);
+    let monthly;
+    try {
+      monthly = await fetchMonthlyReport(env, targetYm);
+    } catch {
+      return new Response(`Месячный доклад за ${targetYm} не найден.`, {
+        status: 404,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
+    }
+    const rep = monthly.report || {};
+    const monthOptions = [...months]
+      .reverse()
+      .map((m) => `<option value="/monthly/${m}"${m === targetYm ? " selected" : ""}>${m}</option>`)
+      .join("");
+    const navHtml = `<nav><a href="/brief">📰 Дайджест</a><a href="/monthly">📊 Месяц</a><a href="/bookmarks">📌 База Новостей</a><a href="/ideas">💡 База Идей</a></nav>
+      <div><label class="meta">Месяц: </label><select onchange="if(this.value)location.href=this.value">${monthOptions}</select></div>`;
+    const parts = [
+      `<div class="card">
+        <h1>📊 Ежемесячный стратегический доклад — ${escHtml(rep.month_label || targetYm)}</h1>
+        <div class="meta">Дайджестов проанализировано: <b>${monthly.daily_digests_count || 0}</b> &middot; Всего сюжетов: <b>${monthly.total_stories_in_month || 0}</b></div>
+        <div class="quote"><strong>🧭 Главные макротренды и сдвиги месяца:</strong><br>${escHtml(rep.executive_macro_overview || "")}</div>
+      </div>`,
+    ];
+    for (const tr of rep.category_trends || []) {
+      parts.push(`<div class="card">
+        <h2>${escHtml(tr.category_title || tr.category_slug)}</h2>
+        <p>${escHtml(tr.main_trend_summary || "")}</p>
+        ${tr.key_milestones_and_events && tr.key_milestones_and_events.length ? `<h3>Ключевые события и вехи месяца</h3><ul>${tr.key_milestones_and_events.map((e) => `<li>${escHtml(e)}</li>`).join("")}</ul>` : ""}
+        ${tr.notable_numbers && tr.notable_numbers.length ? `<h3>Главные цифры месяца</h3><ul>${tr.notable_numbers.map((n) => `<li>${escHtml(n)}</li>`).join("")}</ul>` : ""}
+        ${renderSourcesHtml(tr.sources)}
+      </div>`);
+    }
+    if (rep.cross_category_structural_shifts && rep.cross_category_structural_shifts.length) {
+      parts.push(`<div class="card"><h2>🔗 Сквозные межкатегорийные сдвиги месяца</h2>${rep.cross_category_structural_shifts.map((c) => `<div class="topic"><h4>${escHtml(c.title)} <span class="meta">[${escHtml((c.involved_categories || []).join(" × "))}]</span></h4><p>${escHtml(c.analysis)}</p>${c.actionable_takeaway ? `<p><strong>Вывод:</strong> ${escHtml(c.actionable_takeaway)}</p>` : ""}${renderSourcesHtml(c.sources)}</div>`).join("")}</div>`);
+    }
+    if (rep.top_automation_and_business_ideas && rep.top_automation_and_business_ideas.length) {
+      parts.push(`<div class="card"><h2>💡 Топ идей автоматизации и локализации</h2>${rep.top_automation_and_business_ideas.map((idea, i) => `<div class="idea"><strong>${i + 1}. ${escHtml(idea.title)}</strong> <span class="meta">(${escHtml(idea.target_sector_or_process)})</span><br><strong>Решение:</strong> ${escHtml(idea.proposed_solution)}<br><strong>Эффект:</strong> ${escHtml(idea.expected_impact)}${renderSourcesHtml(idea.sources)}</div>`).join("")}</div>`);
+    }
+    if (rep.watch_next_month && rep.watch_next_month.length) {
+      parts.push(`<div class="card"><h2>🔭 Прогноз: за чем следить в следующем месяце</h2><ul>${rep.watch_next_month.map((w) => `<li>${escHtml(w)}</li>`).join("")}</ul></div>`);
+    }
+    return new Response(renderWebShell(`Итоги месяца — ${targetYm}`, navHtml, parts.join("")), {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=120" },
+    });
+  }
+
   if (path === "/bookmarks" || path === "/ideas") {
     const store = await fetchBookmarks(env);
-    const navHtml = `<nav><a href="/brief">📰 Дайджест</a><a href="/bookmarks">📌 База Новостей (${(store.items || []).length})</a><a href="/ideas">💡 База Идей (${(store.idea_items || []).length})</a></nav>`;
+    const navHtml = `<nav><a href="/brief">📰 Дайджест</a><a href="/monthly">📊 Месяц</a><a href="/bookmarks">📌 База Новостей (${(store.items || []).length})</a><a href="/ideas">💡 База Идей (${(store.idea_items || []).length})</a></nav>`;
     if (path === "/bookmarks") {
       const items = [...(store.items || [])].reverse();
       const body = [
@@ -1008,6 +1155,7 @@ export default {
             mcp_endpoint: `${url.origin}/mcp`,
             web_reader: {
               latest_brief: `${url.origin}/brief`,
+              latest_monthly: `${url.origin}/monthly`,
               bookmarks: `${url.origin}/bookmarks`,
               ideas: `${url.origin}/ideas`,
             },
