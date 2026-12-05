@@ -190,3 +190,17 @@ categories:
 cross_links_skill_file: "skills/99_cross_links.md"
 monthly_skill_file: "skills/100_monthly_summary.md"
 usage_history_file: "data/usage_history.json"
+
+# Пайплайн актуализации Глобальной стратегии компании в приватном Google Doc (ручной запуск --mode strategy)
+# Стратегия НИКОГДА не сохраняется в публичный GitHub и не публикуется в Telegraph!
+strategy:
+  prefilter_model: "gemini-3.8-flash"
+  prefilter_thinking_level: "low"
+  model: "gemini-4-carbon"
+  thinking_level: "high"
+  temperature: 0.2
+  pricing_per_1m_tokens:
+    input_usd: 4.0
+    output_usd: 20.0
+    cached_input_usd: 0.2
+  skill_file: "skills/101_company_strategy.md"

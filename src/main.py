@@ -26,6 +26,7 @@ from src.publisher import (
     send_monthly_telegram_bot_digest,
     send_telegram_bot_digest,
 )
+from src.strategy_agent import run_strategy_pipeline
 
 logging.basicConfig(
     level=logging.INFO,
@@ -268,9 +269,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--mode",
-        choices=["daily", "monthly", "bookmarks"],
+        choices=["daily", "monthly", "strategy", "bookmarks"],
         default="daily",
-        help="Режим работы: 'daily' (за 24ч), 'monthly' (итоги месяца) или 'bookmarks' (синхронизация заметок и идей)",
+        help="Режим работы: 'daily' (за 24ч), 'monthly' (итоги месяца), 'strategy' (обновление стратегии в Google Docs через Gemini 4 Carbon High) или 'bookmarks'",
     )
     parser.add_argument(
         "--hours",
@@ -328,6 +329,8 @@ def main() -> None:
 
     if args.mode == "monthly":
         exit_code = asyncio.run(run_monthly_pipeline(days_override=args.days, dry_run=args.dry_run))
+    elif args.mode == "strategy":
+        exit_code = asyncio.run(run_strategy_pipeline(dry_run=args.dry_run))
     else:
         exit_code = asyncio.run(run_daily_pipeline(hours_override=args.hours, dry_run=args.dry_run))
     sys.exit(exit_code)

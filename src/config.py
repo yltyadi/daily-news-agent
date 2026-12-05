@@ -113,10 +113,29 @@ def _clean_env_secret(
     return val
 
 
+class StrategyConfig(BaseModel):
+    prefilter_model: str = "gemini-3.8-flash"
+    prefilter_thinking_level: str = "low"
+    model: str = "gemini-4-carbon"
+    thinking_level: str = "high"
+    temperature: float = 0.2
+    pricing_per_1m_tokens: PricingConfig = Field(
+        default_factory=lambda: PricingConfig(input_usd=4.0, output_usd=20.0, cached_input_usd=0.2)
+    )
+    skill_file: str = "skills/101_company_strategy.md"
+
+    def load_skill_text(self) -> str:
+        path = ROOT_DIR / self.skill_file
+        if path.exists():
+            return path.read_text(encoding="utf-8").strip()
+        return "Проанализируй дайджесты и точечно дополни стратегию компании, не разрушая исходный золотой стандарт."
+
+
 class AppConfig(BaseModel):
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     general: GeneralConfig = Field(default_factory=GeneralConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    strategy: StrategyConfig = Field(default_factory=StrategyConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     gmail: GmailConfig = Field(default_factory=GmailConfig)
     delivery: DeliveryConfig = Field(default_factory=DeliveryConfig)
@@ -154,6 +173,15 @@ class AppConfig(BaseModel):
     telegraph_access_token: str = Field(default_factory=lambda: os.getenv("TELEGRAPH_ACCESS_TOKEN", "").strip())
     web_reader_base_url: str = Field(
         default_factory=lambda: os.getenv("WEB_READER_BASE_URL", "").strip().rstrip("/")
+    )
+    gdrive_service_account_json: str = Field(
+        default_factory=lambda: _clean_env_secret("GDRIVE_SERVICE_ACCOUNT_JSON", ("your_service_account",))
+    )
+    strategy_original_doc_id: str = Field(
+        default_factory=lambda: _clean_env_secret("STRATEGY_ORIGINAL_DOC_ID", ("your_original_doc_id",))
+    )
+    strategy_living_doc_id: str = Field(
+        default_factory=lambda: _clean_env_secret("STRATEGY_LIVING_DOC_ID", ("your_living_doc_id",))
     )
 
     def get_category(self, slug: str) -> CategoryConfig | None:

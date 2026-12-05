@@ -365,3 +365,72 @@ class MonthlyBrief(BaseModel):
     total_stories_in_month: int
     report: MonthlyAgentResponse
     telegraph_url: str | None = None
+
+
+# ==============================================================================
+# Схемы для Агента Глобальной Стратегии Компании (Gemini 4 Carbon High + Google Docs)
+# ==============================================================================
+
+
+class StrategyStoryPointer(BaseModel):
+    date: str = Field(description="Дата дайджеста YYYY-MM-DD")
+    category_slug: str = Field(description="Slug категории")
+    topic_index: int = Field(description="1-based номер сюжета в категории", ge=1)
+    why_relevant: str = Field(description="Кратко: почему это влияет на стратегию компании")
+
+
+class StrategyPrefilterResponse(BaseModel):
+    selected_stories: list[StrategyStoryPointer] = Field(
+        default_factory=list,
+        description="От 0 до 15 наиболее значимых для стратегии компании сюжетов за указанный период",
+    )
+
+
+class StrategyInPlaceEdit(BaseModel):
+    edit_type: Literal["append_after_paragraph", "replace_exact_snippet"] = Field(
+        description="'append_after_paragraph' (добавить новый абзац сразу после anchor_text, ничего не удаляя — предпочтительно!) или 'replace_exact_snippet' (точечно обновить устаревшую цифру/дату)"
+    )
+    section_name: str = Field(description="Название раздела стратегии, куда вносится правка")
+    anchor_text: str = Field(
+        description="ТОЧНАЯ дословная цитата (40–220 символов) существующего текста из живого Google Doc стратегии"
+    )
+    new_text: str = Field(
+        description="Новый текст для вставки после anchor_text (при append_after_paragraph) или замены (при replace_exact_snippet), с цифрами и источником"
+    )
+    rationale: str = Field(description="Почему эта правка важна для стратегии компании")
+    sources: list[SourceRef] = Field(default_factory=list, description="Первоисточники, подтверждающие правку")
+
+
+class StrategyChangelogRow(BaseModel):
+    event_date: str = Field(description="Дата события или дайджеста (YYYY-MM-DD)")
+    event_and_source: str = Field(description="Суть события + название источника")
+    affected_section: str = Field(description="Затронутый раздел стратегии")
+    change_summary: str = Field(description="Краткое описание внесённого дополнения")
+
+
+class GoldStandardProposal(BaseModel):
+    title: str = Field(description="Суть предлагаемого пересмотра исходного золотого стандарта")
+    multi_month_evidence: str = Field(description="Доказательная база устойчивой тенденции госполитики за несколько месяцев")
+    proposed_revision: str = Field(description="Что именно предлагается скорректировать (требует личного согласия владельца)")
+    sources: list[SourceRef] = Field(default_factory=list)
+
+
+class StrategyCarbonResponse(BaseModel):
+    has_material_updates: bool = Field(
+        description="True, если есть реально значимые для стратегии события; False — если за период ничего существенного не произошло"
+    )
+    executive_summary: str = Field(
+        description="Ёмкое резюме для владельца (2–4 предложения): что нового для стратегии за прошедший период"
+    )
+    in_place_edits: list[StrategyInPlaceEdit] = Field(
+        default_factory=list,
+        description="Точечные правки, вносимые в живой Google Doc стратегии",
+    )
+    changelog_rows: list[StrategyChangelogRow] = Field(
+        default_factory=list,
+        description="Записи для таблицы «Журнал стратегических обновлений» в конце документа",
+    )
+    gold_standard_proposals: list[GoldStandardProposal] = Field(
+        default_factory=list,
+        description="ТОЛЬКО при устойчивом сдвиге госполитики на горизонте нескольких месяцев: предложения пересмотра исходного золотого стандарта (не вносятся в ядро автоматически!)",
+    )

@@ -6,13 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Режим запуска: daily (за 24ч), monthly (итоги месяца) или bookmarks (синхронизация заметок)"
+        description: "Режим запуска: daily (за 24ч), monthly (итоги месяца), strategy (обновление стратегии в Google Docs через Gemini 4 Carbon High) или bookmarks"
         required: false
         default: "daily"
         type: choice
         options:
           - daily
           - monthly
+          - strategy
           - bookmarks
 
 permissions:
@@ -48,12 +49,15 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TELEGRAPH_ACCESS_TOKEN: ${{ secrets.TELEGRAPH_ACCESS_TOKEN }}
           WEB_READER_BASE_URL: ${{ secrets.WEB_READER_BASE_URL }}
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          STRATEGY_ORIGINAL_DOC_ID: ${{ secrets.STRATEGY_ORIGINAL_DOC_ID }}
+          STRATEGY_LIVING_DOC_ID: ${{ secrets.STRATEGY_LIVING_DOC_ID }}
         run: |
           python -m src.main --mode "${{ inputs.mode || 'daily' }}"
 
       - name: Upload Markdown Brief Artifact
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && (inputs.mode || 'daily') != 'strategy'
         with:
           name: news-brief-${{ inputs.mode || 'daily' }}
           path: output/*.md
