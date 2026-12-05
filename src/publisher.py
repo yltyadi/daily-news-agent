@@ -1111,8 +1111,89 @@ def send_email_digest(config: AppConfig, brief: DailyBrief, stats: UsageSummaryS
     return False
 
 
+def render_monthly_html_email(monthly: MonthlyBrief, stats: UsageSummaryStats) -> str:
+    """Генерирует адаптивное HTML-письмо для ежемесячного отчёта (без t.me/telegra.ph ссылок для обхода спам-фильтра Gmail)."""
+    date_str = monthly.generated_at.strftime("%d.%m.%Y")
+    rep = monthly.report
+    parts: list[str] = [
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>",
+        "<style>",
+        "body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1f2937; line-height: 1.6; max-width: 860px; margin: 0 auto; padding: 20px; background: #f9fafb; }",
+        ".card { background: #ffffff; border-radius: 12px; padding: 24px; margin-bottom: 20px; border: 1px solid #e5e7eb; }",
+        "h1 { color: #111827; font-size: 24px; margin-top: 0; }",
+        "h2 { color: #1e3a8a; font-size: 20px; border-bottom: 2px solid #e5e7eb; padding-bottom: 8px; margin-top: 0; }",
+        "h3 { color: #111827; font-size: 16px; margin-bottom: 6px; }",
+        ".meta { color: #4b5563; font-size: 14px; }",
+        ".overview { background: #eff6ff; border-left: 4px solid #2563eb; padding: 12px 16px; border-radius: 6px; margin-bottom: 16px; }",
+        ".idea { background: #ecfdf5; border-left: 4px solid #10b981; padding: 12px 16px; border-radius: 6px; margin-top: 12px; }",
+        ".sources { font-size: 13px; color: #4b5563; margin-top: 8px; }",
+        "</style></head><body>",
+        "<div class='card'>",
+        f"<h1>📊 Ежемесячный стратегический доклад ({html.escape(rep.month_label)})</h1>",
+        f"<p class='meta'>Сформировано: {html.escape(date_str)} | Дайджестов проанализировано: <b>{monthly.daily_digests_count}</b> | Всего сюжетов: <b>{monthly.total_stories_in_month}</b></p>",
+        f"<div class='overview'><b>🧭 Главные макротренды и сдвиги месяца:</b><br>{html.escape(rep.executive_macro_overview)}</div>",
+        "</div>",
+    ]
+
+    for trend in rep.category_trends:
+        parts.append("<div class='card'>")
+        parts.append(f"<h2>{html.escape(trend.category_title)}</h2>")
+        parts.append(f"<p>{html.escape(trend.main_trend_summary)}</p>")
+        if trend.key_milestones_and_events:
+            parts.append("<h3>Ключевые события и вехи месяца</h3><ul>")
+            for ev in trend.key_milestones_and_events:
+                parts.append(f"<li>{html.escape(ev)}</li>")
+            parts.append("</ul>")
+        if trend.notable_numbers:
+            parts.append("<h3>Главные цифры месяца</h3><ul>")
+            for num in trend.notable_numbers:
+                parts.append(f"<li>{html.escape(num)}</li>")
+            parts.append("</ul>")
+        if trend.sources:
+            labels = [f"<b>{html.escape(s.label)}</b>" for s in trend.sources if s.label]
+            if labels:
+                parts.append(f"<div class='sources'>📌 Источники: {' | '.join(labels)}</div>")
+        parts.append("</div>")
+
+    if rep.cross_category_structural_shifts:
+        parts.append("<div class='card'><h2>🔗 Сквозные межкатегорийные сдвиги месяца</h2>")
+        for conn in rep.cross_category_structural_shifts:
+            cats = " × ".join(conn.involved_categories)
+            parts.append(f"<h3>{html.escape(conn.title)} <span class='meta'>[{html.escape(cats)}]</span></h3>")
+            parts.append(f"<p>{html.escape(conn.analysis)}</p>")
+            if conn.actionable_takeaway:
+                parts.append(f"<p><b>💡 Вывод:</b> {html.escape(conn.actionable_takeaway)}</p>")
+        parts.append("</div>")
+
+    if rep.top_automation_and_business_ideas:
+        parts.append("<div class='card'><h2>💡 Топ идей автоматизации, локализации и бизнеса</h2>")
+        for idea in rep.top_automation_and_business_ideas:
+            parts.append(
+                "<div class='idea'>"
+                f"<b>{html.escape(idea.title)}</b> ({html.escape(idea.target_sector_or_process)})<br>"
+                f"<b>Решение:</b> {html.escape(idea.proposed_solution)}<br>"
+                f"<b>Эффект:</b> {html.escape(idea.expected_impact)}"
+                "</div>"
+            )
+        parts.append("</div>")
+
+    if rep.watch_next_month:
+        parts.append("<div class='card'><h2>🔭 Прогноз: за чем следить в следующем месяце</h2><ul>")
+        for w in rep.watch_next_month:
+            parts.append(f"<li>{html.escape(w)}</li>")
+        parts.append("</ul></div>")
+
+    cur = stats.current_run
+    parts.append(
+        "<div class='card'><h2>💰 Стоимость месячного отчёта</h2>"
+        f"<p class='meta'>Модель: <b>{html.escape(cur.model)}</b> | Вызовов: <b>{cur.calls_count}</b> | "
+        f"Токенов: <b>{cur.total_tokens:,}</b> | Стоимость: <b>${cur.cost_usd:.4f}</b></p></div></body></html>"
+    )
+    return "\n".join(parts)
+
+
 def send_monthly_email_digest(config: AppConfig, monthly: MonthlyBrief, stats: UsageSummaryStats) -> bool:
-    """Отправляет ежемесячный аналитический доклад на почту через Gmail SMTP."""
+    """Отправляет ежемесячный аналитический доклад на почту через Gmail SMTP (HTML без спам-триггеров)."""
     if not config.delivery.send_email_digest:
         return False
     if not config.gmail_user or not config.gmail_app_password or not config.recipient_email:
@@ -1120,17 +1201,23 @@ def send_monthly_email_digest(config: AppConfig, monthly: MonthlyBrief, stats: U
 
     date_str = monthly.generated_at.strftime("%m.%Y")
     msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"📊 Итоги и тренды месяца за {date_str} ({monthly.daily_digests_count} дайджестов)"
+    msg["Subject"] = f"Ежемесячный стратегический доклад за {date_str}"
     msg["From"] = f"Daily News Digest <{config.gmail_user}>"
     msg["To"] = config.recipient_email
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain="gmail.com")
 
-    md_text = render_monthly_markdown(monthly, stats)
-    msg.attach(MIMEText(md_text, "plain", "utf-8"))
+    plain_fallback = (
+        f"Ежемесячный стратегический доклад ({monthly.report.month_label})\n"
+        f"Проанализировано дайджестов: {monthly.daily_digests_count}\n\n"
+        + monthly.report.executive_macro_overview
+    )
+    html_body = render_monthly_html_email(monthly, stats)
+    msg.attach(MIMEText(plain_fallback, "plain", "utf-8"))
+    msg.attach(MIMEText(html_body, "html", "utf-8"))
 
     if _send_smtp_message(config, msg):
-        logger.info("Ежемесячный Email-отчёт отправлен на %s", config.recipient_email)
+        logger.info("Ежемесячный HTML Email-отчёт отправлен на %s", config.recipient_email)
         return True
     return False
 

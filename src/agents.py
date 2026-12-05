@@ -16,9 +16,11 @@ from src.models import (
     AutomationIdea,
     CategoryAgentResponse,
     CompletedCategorySection,
+    CrossCategoryConnection,
     CrossLinksAgentResponse,
     DailyBrief,
     MonthlyAgentResponse,
+    MonthlyCategoryTrend,
     RawItem,
     RouterBatchResponse,
     SourceRef,
@@ -523,54 +525,146 @@ class NewsAgentPipeline:
         )
 
     # ==========================================================================
-    # ЕЖЕМЕСЯЧНЫЙ АГЕНТ: Сводка и тренды по всем дайджестам за месяц (1-го числа в 09:00)
+    # ЕЖЕМЕСЯЧНЫЙ АГЕНТ: 2-этапный синтез (10 независимых агентов категорий -> финальный стратег)
+    # Исключает переполнение контекстного окна (1M+ токенов) и даёт глубокий разбор по каждой отрасли!
     # ==========================================================================
 
-    async def run_monthly_summary_agent(self, daily_briefs: list[DailyBrief]) -> MonthlyAgentResponse:
-        skill_instructions = self.config.load_monthly_skill()
-
-        monthly_payload: list[dict[str, Any]] = []
+    async def _run_monthly_category_agent(
+        self,
+        category: CategoryConfig,
+        daily_briefs: list[DailyBrief],
+    ) -> MonthlyCategoryTrend:
+        cat_days: list[dict[str, Any]] = []
         for db in daily_briefs:
             day_str = db.generated_at.strftime("%Y-%m-%d")
-            day_entry: dict[str, Any] = {
-                "date": day_str,
-                "telegraph_url": db.telegraph_url,
-                "executive_summary": db.cross_links.executive_summary if db.cross_links else "",
-                "categories": {},
-            }
-            for sec in db.sections:
-                if not sec.report.topics:
-                    continue
-                day_entry["categories"][sec.title] = {
+            sec = next((s for s in db.sections if s.slug == category.slug), None)
+            if not sec or not sec.report.topics:
+                continue
+            cat_days.append(
+                {
+                    "date": day_str,
                     "overview": sec.report.category_overview,
                     "topics": [
                         {
-                            **({"subsection": t.subsection} if t.subsection else {}),
-                            "headline": t.headline,
-                            "summary": " ".join(t.summary_paragraphs),
-                            "figures": t.key_figures_and_facts,
-                            "sources": [s.model_dump() for s in t.sources[:2]],
+                            **({"sub": t.subsection} if t.subsection else {}),
+                            "h": t.headline,
+                            "s": (t.summary_paragraphs[0][:450] if t.summary_paragraphs else ""),
+                            "f": t.key_figures_and_facts[:4],
+                            "src": [s.model_dump() for s in t.sources[:2]],
                         }
                         for t in sec.report.topics
                     ],
-                    "automation_ideas": [idea.model_dump() for idea in sec.report.automation_ideas],
                 }
-            monthly_payload.append(day_entry)
+            )
 
-        categories_list_str = "\n".join(f"- `{c.slug}`: {c.title}" for c in self.config.categories)
-        user_prompt = (
-            f"Перед тобой {len(daily_briefs)} ежедневных аналитических дайджестов за прошедший месяц.\n"
-            f"Обязательно разбери тренды по всем {len(self.config.categories)} категориям:\n{categories_list_str}\n\n"
-            "Составь подробный ежемесячный стратегический отчёт (Monthly Strategic Brief) с макротрендами, "
-            "динамикой по каждой категории, межкатегорийными сдвигами, топ-идеями для автоматизации/локализации и прогнозом:\n"
-            + json.dumps(monthly_payload, ensure_ascii=False, separators=(",", ":"))
+        if not cat_days:
+            return MonthlyCategoryTrend(
+                category_slug=category.slug,
+                category_title=category.title,
+                main_trend_summary="За прошедший месяц существенных событий в данной категории не зафиксировано.",
+                key_milestones_and_events=[],
+                notable_numbers=[],
+                sources=[],
+            )
+
+        skill_instructions = category.load_skill_text()
+        system_instruction = (
+            f"{skill_instructions}\n\n"
+            "ЗАДАЧА МЕСЯЧНОГО АНАЛИЗА ПО КАТЕГОРИИ:\n"
+            f"Ты подводишь итоги МЕСЯЦА по категории «{category.title}» (`{category.slug}`).\n"
+            "1. Выдели устойчивые тренды и системные сдвиги за месяц (НЕ перечисляй мелкие разовые поводы).\n"
+            "2. В `key_milestones_and_events` собери 6–12 главных событий, принятых законов, решений, сделок и проектов месяца с датами.\n"
+            "3. В `notable_numbers` вынеси главные цифры, тарифы, объёмы и показатели месяца.\n"
+            "4. В `sources` сохрани кликабельные ссылки на ключевые первоисточники месяца.\n"
+            f"Обязательно укажи `category_slug='{category.slug}'` и `category_title='{category.title}'`."
         )
 
-        monthly_response = await self._call_structured_llm(
-            stage_name="monthly_strategic_summary",
+        user_prompt = (
+            f"Категория: {category.title} (`{category.slug}`). Данные за {len(cat_days)} дней месяца:\n"
+            + json.dumps(cat_days, ensure_ascii=False, separators=(",", ":"))
+        )
+        trend = await self._call_structured_llm(
+            stage_name=f"monthly_cat_{category.slug}",
+            system_instruction=system_instruction,
+            user_prompt=user_prompt,
+            schema=MonthlyCategoryTrend,
+        )
+        trend.category_slug = category.slug
+        trend.category_title = category.title
+        return trend
+
+    async def run_monthly_summary_agent(self, daily_briefs: list[DailyBrief]) -> MonthlyAgentResponse:
+        # Этап 1: Параллельно строим глубокие тренды месяца по каждой категории отдельно
+        category_trends = list(
+            await asyncio.gather(
+                *(self._run_monthly_category_agent(cat, daily_briefs) for cat in self.config.categories)
+            )
+        )
+
+        # Этап 2: Финальный стратег собирает общую картину месяца, кросс-связи, топ-идеи и прогноз
+        class _MonthlyMetaOnly(BaseModel):
+            month_label: str
+            executive_macro_overview: str
+            cross_category_structural_shifts: list[CrossCategoryConnection]
+            top_automation_and_business_ideas: list[AutomationIdea]
+            watch_next_month: list[str]
+
+        daily_exec_timeline = [
+            {
+                "date": db.generated_at.strftime("%Y-%m-%d"),
+                "summary": db.cross_links.executive_summary if db.cross_links else "",
+            }
+            for db in daily_briefs
+            if db.cross_links and db.cross_links.executive_summary
+        ]
+        all_ideas = [
+            {
+                "date": db.generated_at.strftime("%Y-%m-%d"),
+                "category": sec.title,
+                "title": idea.title,
+                "sector": idea.target_sector_or_process,
+                "solution": idea.proposed_solution,
+                "impact": idea.expected_impact,
+                "source": idea.inspired_by_source,
+            }
+            for db in daily_briefs
+            for sec in db.sections
+            for idea in sec.report.automation_ideas
+        ]
+
+        meta_payload = {
+            "period_start": daily_briefs[0].generated_at.strftime("%Y-%m-%d"),
+            "period_end": daily_briefs[-1].generated_at.strftime("%Y-%m-%d"),
+            "digests_count": len(daily_briefs),
+            "category_trends": [t.model_dump() for t in category_trends],
+            "daily_executive_timeline": daily_exec_timeline,
+            "monthly_ideas_pool": all_ideas[-60:],
+        }
+
+        skill_instructions = self.config.load_monthly_skill()
+        user_prompt = (
+            f"Перед тобой готовые месячные тренды по всем {len(category_trends)} категориям, "
+            f"хронология главных событий за {len(daily_briefs)} дней и пул идей за месяц.\n"
+            "Сформируй итоговую макрокартину месяца (`executive_macro_overview`), сквозные межкатегорийные "
+            "структурные сдвиги (`cross_category_structural_shifts`), топ 5–8 лучших идей автоматизации и локализации "
+            "(`top_automation_and_business_ideas`) и конкретный прогноз на следующий месяц (`watch_next_month`):\n"
+            + json.dumps(meta_payload, ensure_ascii=False, separators=(",", ":"))
+        )
+
+        meta_res = await self._call_structured_llm(
+            stage_name="monthly_strategic_meta",
             system_instruction=skill_instructions,
             user_prompt=user_prompt,
-            schema=MonthlyAgentResponse,
+            schema=_MonthlyMetaOnly,
+        )
+
+        monthly_response = MonthlyAgentResponse(
+            month_label=meta_res.month_label,
+            executive_macro_overview=meta_res.executive_macro_overview,
+            category_trends=category_trends,
+            cross_category_structural_shifts=meta_res.cross_category_structural_shifts,
+            top_automation_and_business_ideas=meta_res.top_automation_and_business_ideas,
+            watch_next_month=meta_res.watch_next_month,
         )
         all_month_topics = [
             t
