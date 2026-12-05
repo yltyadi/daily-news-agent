@@ -2615,6 +2615,75 @@
           "cost_usd": 0.045744
         }
       }
+    },
+    {
+      "run_id": "run_20261205_181931",
+      "timestamp_utc": "2026-12-05T18:19:31.814991+00:00",
+      "model": "gemini-3.8-flash",
+      "calls_count": 11,
+      "input_tokens": 729009,
+      "output_tokens": 30150,
+      "thinking_tokens": 0,
+      "cached_tokens": 0,
+      "total_tokens": 759159,
+      "cost_usd": 0.659819,
+      "stage_breakdown": {
+        "monthly_cat_avtomatizatsiya": {
+          "calls": 1,
+          "tokens": 57030,
+          "cost_usd": 0.049342
+        },
+        "monthly_cat_lokalizatsiya": {
+          "calls": 1,
+          "tokens": 26473,
+          "cost_usd": 0.026671
+        },
+        "monthly_cat_voda": {
+          "calls": 1,
+          "tokens": 34508,
+          "cost_usd": 0.033306
+        },
+        "monthly_cat_energetika": {
+          "calls": 1,
+          "tokens": 93214,
+          "cost_usd": 0.076639
+        },
+        "monthly_cat_politika": {
+          "calls": 1,
+          "tokens": 78884,
+          "cost_usd": 0.067596
+        },
+        "monthly_cat_it": {
+          "calls": 1,
+          "tokens": 78021,
+          "cost_usd": 0.064591
+        },
+        "monthly_cat_finansy": {
+          "calls": 1,
+          "tokens": 122631,
+          "cost_usd": 0.098396
+        },
+        "monthly_cat_yuridicheskie": {
+          "calls": 1,
+          "tokens": 97675,
+          "cost_usd": 0.080363
+        },
+        "monthly_cat_nalogi": {
+          "calls": 1,
+          "tokens": 48576,
+          "cost_usd": 0.045129
+        },
+        "monthly_cat_svyaz_transport": {
+          "calls": 1,
+          "tokens": 71510,
+          "cost_usd": 0.062045
+        },
+        "monthly_strategic_meta": {
+          "calls": 1,
+          "tokens": 50637,
+          "cost_usd": 0.055741
+        }
+      }
     }
   ]
 }
