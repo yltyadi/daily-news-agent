@@ -3004,6 +3004,30 @@
           "cost_usd": 0.045917
         }
       }
+    },
+    {
+      "run_id": "run_20261209_145913",
+      "timestamp_utc": "2026-12-09T14:59:13.050223+00:00",
+      "model": "gemini-3.8-flash + gemini-4-neon",
+      "calls_count": 2,
+      "input_tokens": 181859,
+      "output_tokens": 9855,
+      "thinking_tokens": 9020,
+      "cached_tokens": 0,
+      "total_tokens": 200734,
+      "cost_usd": 0.519395,
+      "stage_breakdown": {
+        "strategy_prefilter": {
+          "calls": 1,
+          "tokens": 128302,
+          "cost_usd": 0.103103
+        },
+        "strategy_gemini-4-neon": {
+          "calls": 1,
+          "tokens": 72432,
+          "cost_usd": 0.416292
+        }
+      }
     }
   ]
 }
