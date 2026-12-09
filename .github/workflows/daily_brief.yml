@@ -15,6 +15,11 @@ on:
           - monthly
           - strategy
           - bookmarks
+      all_briefs:
+        description: "Для режима strategy: проигнорировать прошлую дату в Google Doc и проанализировать ВСЕ дайджесты с начала архива"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -53,7 +58,11 @@ jobs:
           STRATEGY_ORIGINAL_DOC_ID: ${{ secrets.STRATEGY_ORIGINAL_DOC_ID }}
           STRATEGY_LIVING_DOC_ID: ${{ secrets.STRATEGY_LIVING_DOC_ID }}
         run: |
-          python -m src.main --mode "${{ inputs.mode || 'daily' }}"
+          EXTRA_ARGS=""
+          if [ "${{ inputs.all_briefs }}" = "true" ]; then
+            EXTRA_ARGS="--all-briefs"
+          fi
+          python -m src.main --mode "${{ inputs.mode || 'daily' }}" ${EXTRA_ARGS}
 
       - name: Upload Markdown Brief Artifact
         uses: actions/upload-artifact@v4

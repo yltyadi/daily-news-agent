@@ -157,12 +157,13 @@ def _build_compact_news_index(daily_briefs: list[DailyBrief]) -> list[dict[str, 
 def _extract_selected_full_stories(
     daily_briefs: list[DailyBrief],
     prefilter: StrategyPrefilterResponse,
+    max_stories: int = 15,
 ) -> list[dict[str, Any]]:
     by_date = {db.generated_at.strftime("%Y-%m-%d"): db for db in daily_briefs}
     selected_full: list[dict[str, Any]] = []
     seen: set[tuple[str, str, int]] = set()
 
-    for ptr in prefilter.selected_stories[:15]:
+    for ptr in prefilter.selected_stories[:max_stories]:
         key = (ptr.date, ptr.category_slug, ptr.topic_index)
         if key in seen:
             continue
@@ -325,13 +326,14 @@ def _send_private_strategy_email(
     _send_smtp_message(config, msg)
 
 
-async def run_strategy_pipeline(dry_run: bool = False) -> int:
+async def run_strategy_pipeline(dry_run: bool = False, force_all_briefs: bool = False) -> int:
     """
     Приватный on-demand пайплайн актуализации Глобальной Стратегии компании:
       1. Читает приватные Google Docs (Золотой Стандарт + Живая Стратегия) из Google Drive в RAM.
-      2. Берёт ТОЛЬКО новые ежедневные дайджесты и закладки после курсора `after_date` из документа (+ месячные отчёты).
-      3. Префильтр (gemini-3.8-flash) отбирает <=15 релевантных сюжетов.
-      4. Главный стратег (gemini-4-carbon, thinking_level='high') формирует точечные правки in-place.
+      2. Берёт ТОЛЬКО новые ежедневные дайджесты и закладки после курсора `after_date` из документа (+ месячные отчёты),
+         либо ВСЕ доступные дайджесты и закладки, если передан force_all_briefs=True.
+      3. Префильтр (gemini-3.8-flash) отбирает наиболее релевантные сюжеты (до 15, или до 25 при полном пересмотре >14 дн.).
+      4. Главный стратег (gemini-4-neon, thinking_level='high') формирует точечные правки in-place.
       5. Атомарно обновляет живой Google Doc (1 запись в Version History) и шлёт приватную сводку в Telegram и Email.
       НИЧЕГО из стратегии не сохраняется в публичный GitHub и не публикуется в Telegraph!
     """
@@ -367,7 +369,10 @@ async def run_strategy_pipeline(dry_run: bool = False) -> int:
             original_doc.mime_type,
         )
 
-    after_date = extract_last_update_date(living_doc.text)
+    detected_cursor = extract_last_update_date(living_doc.text)
+    if force_all_briefs and detected_cursor:
+        logger.info("Флаг --all-briefs активен: игнорируем курсор '%s' и анализируем ВСЕ доступные дайджесты и закладки.", detected_cursor)
+    after_date = "" if force_all_briefs else detected_cursor
     daily_briefs = _load_daily_digests_after(config, after_date=after_date)
     monthly_reports = _load_monthly_reports(config)
 
@@ -410,11 +415,12 @@ async def run_strategy_pipeline(dry_run: bool = False) -> int:
     # Шаг 2/4: Быстрый и дешёвый префильтр релевантных сюжетов (gemini-3.8-flash)
     selected_stories: list[dict[str, Any]] = []
     if daily_briefs:
-        logger.info("Шаг 2/4: Отбор релевантных для стратегии сюжетов (%s)...", config.strategy.prefilter_model)
+        max_stories = 25 if len(daily_briefs) > 14 else 15
+        logger.info("Шаг 2/4: Отбор релевантных для стратегии сюжетов (%s, лимит=%d)...", config.strategy.prefilter_model, max_stories)
         news_index = _build_compact_news_index(daily_briefs)
         prefilter_prompt = (
             "Ниже приведён Глобальный стратегический план компании и компактный индекс новостей за прошедший период.\n"
-            "Выбери от 0 до 15 НАИБОЛЕЕ ЗНАЧИМЫХ сюжетов, которые прямо влияют на вертикали, рынки, налоги, риски "
+            f"Выбери от 0 до {max_stories} НАИБОЛЕЕ ЗНАЧИМЫХ сюжетов, которые прямо влияют на вертикали, рынки, налоги, риски "
             "или возможности компании. Не выбирай второстепенный шум.\n\n"
             f"=== ТЕКУЩАЯ СТРАТЕГИЯ КОМПАНИИ ===\n{living_doc.text[:35000]}\n\n"
             f"=== ИНДЕКС НОВОСТЕЙ ===\n{json.dumps(news_index, ensure_ascii=False, separators=(',', ':'))}"
@@ -431,7 +437,7 @@ async def run_strategy_pipeline(dry_run: bool = False) -> int:
             contents=prefilter_prompt,
             schema=StrategyPrefilterResponse,
         )
-        selected_stories = _extract_selected_full_stories(daily_briefs, prefilter_res)
+        selected_stories = _extract_selected_full_stories(daily_briefs, prefilter_res, max_stories=max_stories)
         logger.info("Отобрано %d полных сюжетов для глубокого разбора в %s.", len(selected_stories), config.strategy.model)
 
     # Шаг 3/4: Глубокий стратегический синтез (gemini-4-carbon, thinking_level="high")

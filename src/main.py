@@ -286,6 +286,11 @@ def main() -> None:
         help="Для режима monthly: за сколько последних дней брать ежедневные дайджесты (по умолчанию из config.yaml: 32)",
     )
     parser.add_argument(
+        "--all-briefs",
+        action="store_true",
+        help="Для режима strategy: проигнорировать дату последнего обновления в Google Doc и проанализировать ВСЕ доступные дайджесты и закладки",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Собрать и проанализировать, сохранить локальный Markdown, но не отправлять в Telegram/Email",
@@ -330,7 +335,7 @@ def main() -> None:
     if args.mode == "monthly":
         exit_code = asyncio.run(run_monthly_pipeline(days_override=args.days, dry_run=args.dry_run))
     elif args.mode == "strategy":
-        exit_code = asyncio.run(run_strategy_pipeline(dry_run=args.dry_run))
+        exit_code = asyncio.run(run_strategy_pipeline(dry_run=args.dry_run, force_all_briefs=args.all_briefs))
     else:
         exit_code = asyncio.run(run_daily_pipeline(hours_override=args.hours, dry_run=args.dry_run))
     sys.exit(exit_code)
